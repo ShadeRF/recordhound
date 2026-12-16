@@ -272,11 +272,21 @@ _COMP_RELEASE = re.compile(r"\b(rarities|rare tracks|b[- ]?sides|best of|greates
                            r"|the very best|masters|number ones|super hits|complete|ultimate|playlist|definitive|retrospective)\b", re.I)
 
 
-def release_kind(title, record_type=None, studio=None, date=None):
+def _mb_group(title, groups):
+    """The MusicBrainz release group for an album title: the same title, else one whose title starts this one
+    ("Daryl Hall & John Oates" for "Daryl Hall & John Oates (The Silver Album)"). Studio albums win a tie."""
+    k = album_key(title)
+    same = [g for g in groups or [] if album_key(g.get("title")) == k]
+    if not same:
+        same = [g for g in groups or [] if len(album_key(g.get("title"))) >= 5 and k.startswith(album_key(g.get("title")))]
+    return min(same, key=lambda g: len(g.get("secondary") or [])) if same else None
+
+
+def release_kind(title, record_type=None, groups=None):
     """Which artist-page tab an album goes in: "album", "ep", "live", "compilation" or "other" (remixes, demos,
-    acoustic and instrumental versions). studio: album keys of the artist's studio albums and EPs on MusicBrainz;
-    when known, an album more than a year old that isn't one of them (and isn't live or a remix) is a compilation.
-    Newer ones may just not be on MusicBrainz yet."""
+    acoustic and instrumental versions). From the title first, then from how MusicBrainz files it (groups: the
+    artist's albums and EPs there, with their secondary types). An album MusicBrainz doesn't know stays an album:
+    small artists' entries there are often incomplete."""
     t = title or ""
     if _LIVE_RELEASE.search(t):
         return "live"
@@ -284,11 +294,25 @@ def release_kind(title, record_type=None, studio=None, date=None):
         return "other"
     if _COMP_RELEASE.search(t):
         return "compilation"
-    if studio and (date or "9999")[:4] < str(time.gmtime().tm_year - 1):
-        k = album_key(t)
-        if not (k in studio or any(len(s) >= 5 and k.startswith(s) for s in studio)):   # "…(The Silver Album)"
-            return "compilation"
+    sec = set((_mb_group(t, groups) or {}).get("secondary") or [])
+    if "live" in sec:
+        return "live"
+    if sec & {"remix", "dj-mix", "demo"}:
+        return "other"
+    if "compilation" in sec:   # a soundtrack alone is a normal album: a film score is the composer's album
+        return "compilation"
     return "ep" if record_type == "ep" else "album"
+
+
+def guest_spot(tracks, artist):
+    """True when the artist only appears on this album: most tracks are by others. Deezer lists albums an artist
+    is credited on ("Pavarotti & Friends For The Children Of Liberia", with one song by The Corrs) among their own."""
+    tracks = [t for t in tracks or [] if t.get("artist")]
+    if len(tracks) < 3:
+        return False
+    want = artist_key(artist)
+    theirs = sum(1 for t in tracks if want in credit_keys(t["artist"]))
+    return theirs * 2 < len(tracks)
 
 
 def owns_every_track(tracks, artist, album_title, songs):
@@ -1016,16 +1040,17 @@ class OpenArtists:
             OpenArtists._mb_last[0] = time.monotonic()
 
     def mbid(self, name):
-        """MusicBrainz id for a name, only when one artist's name matches exactly."""
+        """MusicBrainz id for a name: an artist spelled the same, ignoring case, wins over one that only matches
+        loosely ("Lave" over "$lave", which reads the same once symbols are dropped). Then MusicBrainz's best match."""
         self._mb_wait()
         d = self._get(f"{self.MB}/artist", query=f'artist:"{_lucene(name)}"', fmt="json", limit=10) or {}
-        want = artist_key(name)
+        want, same = artist_key(name), " ".join((name or "").lower().split())
         hits = []
         for a in d.get("artists", []):
-            names = [a.get("name"), a.get("sort-name")] + [x.get("name") for x in a.get("aliases") or []]
-            if any(artist_key(n) == want for n in names if n):
-                hits.append(a)
-        return max(hits, key=lambda a: int(a.get("score") or 0))["id"] if hits else None
+            names = [n for n in [a.get("name"), a.get("sort-name")] + [x.get("name") for x in a.get("aliases") or []] if n]
+            if any(artist_key(n) == want for n in names):
+                hits.append((any(" ".join(n.lower().split()) == same for n in names), int(a.get("score") or 0), a))
+        return max(hits, key=lambda h: h[:2])[2]["id"] if hits else None
 
     def similar(self, mbid):
         return parse_similar(self._get(f"{self.LABS}/similar-artists/json", artist_mbids=mbid, algorithm=self.ALGO))
@@ -1050,16 +1075,18 @@ class OpenArtists:
             for m in part:
                 self._meta[m] = got.get(m, {})
 
-    def release_groups(self, mbid):
-        """Albums and EPs on MusicBrainz, including announced ones: [{id, title, date, type}]."""
+    def release_groups(self, mbid, every=False):
+        """Albums and EPs on MusicBrainz, including announced ones: [{id, title, date, type}]. Studio releases
+        only, unless every: then live albums, compilations and remixes too, each with "secondary" (their types)."""
         self._mb_wait()
         d = self._get(f"{self.MB}/release-group", artist=mbid, type="album|ep", fmt="json", limit=100) or {}
         out = []
         for g in d.get("release-groups", []):
-            if g.get("secondary-types"):   # live, compilation, remix…
+            sec = [s.lower() for s in g.get("secondary-types") or []]
+            if sec and not every:   # live, compilation, remix…
                 continue
             out.append({"id": g["id"], "title": g.get("title"), "date": g.get("first-release-date") or "",
-                        "type": (g.get("primary-type") or "").lower()})
+                        "type": (g.get("primary-type") or "").lower(), **({"secondary": sec} if every else {})})
         return out
 
     def artist(self, name, mbid=None):
@@ -1114,7 +1141,7 @@ class OpenArtists:
             "bio": "", "url": None, "wikidata": wikidata,
             "tags": sorted(tags.items(), key=lambda kv: -kv[1])[:20],
             "similar": similar, "similar_mbids": {k: v for k, v in mbids.items() if k in similar_keys},
-            "src": "open", "v": 2,
+            "src": "open", "v": 3,
         }
 
     def bio(self, wikidata):

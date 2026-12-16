@@ -10,7 +10,7 @@ from datetime import date, timedelta
 import requests
 
 from . import config, db, engine
-from .clients import (APIError, Deezer, LastFM, Lidarr, OpenArtists, Plex, Spotify, album_key, artist_key, artist_source, forget_lastfm_check, original_date, owned_track, owns_every_track, same_song, special_release,
+from .clients import (APIError, Deezer, LastFM, Lidarr, OpenArtists, Plex, Spotify, album_key, artist_key, artist_source, forget_lastfm_check, guest_spot, original_date, owned_track, owns_every_track, same_song, special_release,
                       listenbrainz_top_artists)
 
 log = logging.getLogger("recordhound")
@@ -458,7 +458,7 @@ class Syncer:
                 missing = [{**x, "special": special_release(x["title"], (lib.get(k) or {}).get("albums", []))} for x in albums
                            if not x.get("mb_only") and not x["owned"] and (x.get("date") or "9") <= today.isoformat()]
                 have = [x for x in missing if every_track(x, seeds[k]["name"])]
-                missing = [x for x in missing if x not in have]
+                missing = [x for x in missing if x not in have and not guest_spot(db.cache_get(f"dzalb:{x['id']}", 30), seeds[k]["name"])]
                 n_own = len([x for x in albums if x["owned"]]) + len(have)
                 if missing and n_own:   # EPs and special releases are kept, marked; the page filters by your settings
                     missing.sort(key=lambda x: -(x.get("fans") or 0))

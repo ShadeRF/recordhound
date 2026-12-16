@@ -120,3 +120,16 @@ def test_pipeline_without_lastfm():
     cand = next(r["name"] for r in recs)
     assert looked_up[cand] == "mb-" + cand
     assert db.cache_get("ob:" + recs[0]["key"], 30) is not None
+
+
+def test_exact_spelling_beats_a_namesake_with_symbols():
+    """"LAVE" is "Lave", not the higher-scored "$lave" (the same once symbols are dropped)."""
+    oa = OpenArtists(FakeDZ())
+    oa._get = lambda url, **p: {"artists": [{"id": "dollar", "name": "$lave", "score": 100},
+                                            {"id": "right", "name": "Lave", "score": 99},
+                                            {"id": "other", "name": "Lave", "score": 99}]}
+    clients.OpenArtists._mb_last[0] = 0
+    assert oa.mbid("LAVE") == "right"
+    oa._get = lambda url, **p: {"artists": [{"id": "dollar", "name": "$lave", "score": 100}]}
+    clients.OpenArtists._mb_last[0] = 0
+    assert oa.mbid("LAVE") == "dollar"          # the only match still counts

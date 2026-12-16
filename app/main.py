@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import __version__, auth, security, config, db, engine
-from .clients import (UA, APIError, Deezer, LastFM, LASTFM_PRO_NOTE, Lidarr, OpenArtists, Plex, Spotify, SpotifyNoDevice, album_key, owned_track, special_release, artist_key, artist_source, credit_keys, original_date, release_kind, song_key, song_keys, tracks_owned as _tracks_owned, owns_every_track as _owns_every_track,
+from .clients import (UA, APIError, Deezer, LastFM, LASTFM_PRO_NOTE, Lidarr, OpenArtists, Plex, Spotify, SpotifyNoDevice, album_key, owned_track, special_release, guest_spot, artist_key, artist_source, credit_keys, original_date, release_kind, song_key, song_keys, tracks_owned as _tracks_owned, owns_every_track as _owns_every_track,
                       listenbrainz_top_artists, parse_spotify_export, parse_youtube_music, spotify_auth_url, spotify_exchange, spotify_pasted, spotify_redirect,
                       SPOTIFY_HELPER, SPOTIFY_LOOPBACK)
 from .sync import Syncer, friendly_error
@@ -511,7 +511,8 @@ def _gap_groups():
     for g in (db.get_meta("gaps") or {}).get("groups", []):
         owned = (lib.get(g["key"]) or {}).get("albums", [])   # checked here too, so older syncs get the newer rules
         special = lambda a: a.get("special") or special_release(a.get("title"), owned)   # noqa: E731
-        keep = [a for a in g["albums"] if (a.get("type") != "ep" or config.GAPS_EPS) and (not special(a) or config.GAPS_SPECIAL)]
+        keep = [a for a in g["albums"] if (a.get("type") != "ep" or config.GAPS_EPS) and (not special(a) or config.GAPS_SPECIAL)
+                and not (a.get("id") and guest_spot(db.cache_get(f"dzalb:{a['id']}", 30), g["name"]))]   # only a guest on it
         have = [a for a in keep if a.get("id") and _owns_every_track(db.cache_get(f"dzalb:{a['id']}", 30), g["name"], a["title"], songs)]
         keep = [a for a in keep if a not in have]   # every track turned up in Plex: not missing after all
         if keep:
@@ -713,6 +714,20 @@ def album_tracks(album_id: int, name: str = "", album: str = ""):
     return {"tracks": out, "checked_plex": songs is not None, "all_owned": len(out) >= 2 and all(t["owned"] for t in out)}
 
 
+def _every_release_group(key, mbid):
+    """All of an artist's MusicBrainz albums and EPs, live albums and compilations included, for the artist
+    page's tabs. Looked up the first time the page opens and kept for a month; None when unavailable."""
+    hit = db.cache_get("mbrga:" + key, 30)
+    if hit is None and mbid:
+        try:
+            hit = OpenArtists(_dz).release_groups(mbid, every=True)
+            db.cache_put("mbrga:" + key, hit)
+            db.commit()
+        except Exception as e:
+            log.warning("MusicBrainz releases for %s: %s", key, e)
+    return hit
+
+
 def _release_groups(key, mbid):
     """An artist's MusicBrainz albums and EPs with their first release dates. The sync keeps these for your top
     artists; anyone else is looked up once (MusicBrainz allows one request a second) and kept for a month."""
@@ -754,7 +769,10 @@ def artist(key: str, name: str = ""):
     nm = name or (rec or lib or hist or {}).get("name") or key
     ad, p = _artist_data()
     info = db.cache_get(p + key, config.CACHE_DAYS)
-    if info is None:
+    # Looked up before 0.14.6 under a name spelled differently ("$lave" for "LAVE"): it may be a namesake; look again once
+    stale = (p == "ob:" and info and (info.get("v") or 0) < 3 and not (lib or {}).get("mbid") and nm != key
+             and (info.get("name") or "").lower() != nm.lower())
+    if info is None or stale:
         try:
             info = ad.artist(nm, (lib or {}).get("mbid"))
             db.cache_put(p + key, info)
@@ -797,11 +815,14 @@ def artist(key: str, name: str = ""):
         if not owned and has_songs:   # every track is in Plex, filed under other album names or another album artist
             owned = _owns_every_track(db.cache_get(f"dzalb:{a['id']}", 30), nm, a["title"], songs)
         albums.append({**a, "owned": owned, "plex_rk": plex_rk.get(ak)})
-    groups = _release_groups(key, info.get("mbid") or (lib or {}).get("mbid"))
-    studio = {album_key(g.get("title")) for g in groups} - {""}
+    mbid = info.get("mbid") or (lib or {}).get("mbid")
+    every = _every_release_group(key, mbid)
+    groups = [g for g in every if not g.get("secondary")] if every else _release_groups(key, mbid)
     for a in albums:
         a["date"] = original_date(a, groups)
-        a["kind"] = release_kind(a["title"], a.get("type"), studio, a["date"])
+        a["kind"] = release_kind(a["title"], a.get("type"), every)
+        if a["kind"] in ("album", "ep") and guest_spot(db.cache_get(f"dzalb:{a['id']}", 30), nm):
+            a["kind"] = "compilation"   # mostly other artists: they only appear on it
     albums.sort(key=lambda a: a.get("date") or "", reverse=True)
     fb = db.feedback().get(key)
     out = {

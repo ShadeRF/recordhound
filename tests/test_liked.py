@@ -723,16 +723,20 @@ def test_matching_rules_from_the_second_report():
 
 
 def test_release_kinds_for_the_artist_page_tabs():
-    from app.clients import album_key, release_kind
-    studio = {album_key(t) for t in ("Abandoned Luncheonette", "Voices", "Daryl Hall & John Oates", "Whole Oats")}
-    kind = lambda title, t="album", date="1990-01-01": release_kind(title, t, studio, date)
+    from app.clients import release_kind
+    groups = [{"title": t, "type": "album", "secondary": sec} for t, sec in (
+        ("Abandoned Luncheonette", []), ("Voices", []), ("Daryl Hall & John Oates", []), ("Whole Oats", []),
+        ("Hall and Oates", ["compilation"]), ("Livetime", ["live"]), ("Behind the Music", ["compilation"]),
+        ("Single Mixes", ["compilation", "remix"]), ("Hook", ["soundtrack"]))]
+    kind = lambda title, t="album": release_kind(title, t, groups)
     assert kind("Voices") == "album" and kind("Whole Oats (Remastered)") == "album"
     assert kind("Daryl Hall & John Oates (The Silver Album)") == "album"
-    assert kind("Live at the Apollo") == "live" and kind("Livetime") == "compilation"   # live on MusicBrainz, not a studio album
+    assert kind("Live at the Apollo") == "live" and kind("Livetime") == "live"            # live on MusicBrainz
     assert kind("Greatest Hits Live") == "live" and kind("The Essential Collection") == "compilation"
+    assert kind("Hall and Oates") == "compilation" and kind("Behind the Music") == "compilation"
     assert kind("Extended Mixes") == "other" and kind("Single Mixes") == "other"
-    assert kind("Hall and Oates", date="2017-01-01") == "compilation"                # not a studio album on MusicBrainz
-    assert kind("Brand New Record", date="2099-01-01") == "album"                    # too new for MusicBrainz: trust it
+    assert kind("SPOTLIGHT") == "album"                       # not on MusicBrainz at all: an album, not a compilation
+    assert kind("Hook") == "album"                            # a film score is the composer's album
     assert release_kind("Some Record", "ep") == "ep" and release_kind("Some Record") == "album"   # no MusicBrainz list
 
 
@@ -754,3 +758,16 @@ def test_soundtrack_titles_from_the_fourth_report():
     assert same_song('Fire Dance (From "Dance with Wolves" Soundtrack', "Fire Dance")          # bracket never closed
     assert _exact_key('Ben (Live) (From "Michael")') == _exact_key("Ben (Live)")
     assert same_song("Song - Remastered 2011", "Song")
+
+
+
+def test_albums_an_artist_only_appears_on():
+    from app.clients import guest_spot
+    pavarotti = [{"title": t, "artist": a} for t, a in (("Let It Rain", "Luciano Pavarotti"), ("Stop", "Spice Girls"),
+                 ("Dreams", "The Corrs"), ("Tonight", "Luciano Pavarotti"), ("Higher Ground", "Stevie Wonder"))]
+    assert guest_spot(pavarotti, "The Corrs")
+    own = [{"title": t, "artist": "The Corrs"} for t in ("Runaway", "Dreams", "Breathless")] + [{"title": "Duet", "artist": "Bono"}]
+    assert not guest_spot(own, "The Corrs") and not guest_spot(own, "Corrs")
+    duets = [{"title": "x", "artist": "Dolly Parton & Kenny Rogers"}] * 3
+    assert not guest_spot(duets, "Kenny Rogers")                      # a duet album is still theirs
+    assert not guest_spot([], "The Corrs") and not guest_spot([{"title": "x"}] * 5, "The Corrs")   # nothing to go on

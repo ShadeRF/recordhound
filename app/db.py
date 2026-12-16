@@ -318,7 +318,7 @@ def replace_recs(kind, rows):
 
 def recs(kind="new"):
     return cached("recs:" + kind, lambda: [json.loads(r["data"]) for r in
-                                           conn().execute("SELECT data FROM recs WHERE kind=? ORDER BY score DESC", (kind,))])
+                                           conn().execute("SELECT data FROM recs WHERE kind=? ORDER BY score DESC, key", (kind,))])
 
 
 def recs_map():

@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
-let view = "home", items = [], total = 0, loading = false, current = null, lastStatus = {}, navList = [];
+let view = "home", items = [], total = 0, offset = 0, loading = false, current = null, lastStatus = {}, navList = [];
 const REG = new Map();
 const SAVED = new Set();
 
@@ -173,15 +173,18 @@ const gridKind = () => view === "stream" ? "stream" : "new";
 let seq = 0;
 async function load(reset) {
   if (loading && !reset) return;
-  if (!reset && items.length >= total) return;
+  if (!reset && offset >= total) return;
   const my = ++seq; loading = true;
-  if (reset) { items = []; total = 0; $("grid").innerHTML = skeleton(); }
+  if (reset) { items = []; total = 0; offset = 0; $("grid").innerHTML = skeleton(); }
   try {
-    const d = await api(`/api/recs?${params(gridKind())}&offset=${items.length}&limit=60`);
+    // offset counts how far into the server's list we've read; it can differ from what's on screen
+    const d = await api(`/api/recs?${params(gridKind())}&offset=${offset}&limit=60`);
     if (my !== seq) return;
-    total = d.total; items = items.concat(d.items);
+    // a re-score after a hide or rating can reorder the list between pages: never show an artist twice
+    const shown = new Set(items.map(r => r.key)), fresh = d.items.filter(r => !shown.has(r.key));
+    total = d.total; offset += d.items.length; items = items.concat(fresh);
     if (reset) $("grid").innerHTML = items.length ? items.map(r => card(r)).join("") : emptyState();
-    else $("grid").insertAdjacentHTML("beforeend", d.items.map(r => card(r)).join(""));
+    else $("grid").insertAdjacentHTML("beforeend", fresh.map(r => card(r)).join(""));
     $("count").textContent = total ? `${total.toLocaleString()} ${view === "stream" ? "artists you play but don't own" : "artists"}` : "";
   } catch (e) {
     if (my !== seq) return;   // an older request failing mustn't touch the newer page
@@ -191,7 +194,7 @@ async function load(reset) {
   finally { if (my === seq) loading = false; }
 }
 window.addEventListener("scroll", () => {
-  if ((view === "picks" || view === "stream") && items.length < total && $("sentinel").getBoundingClientRect().top < innerHeight + 1200) load(false);
+  if ((view === "picks" || view === "stream") && offset < total && $("sentinel").getBoundingClientRect().top < innerHeight + 1200) load(false);
 }, { passive: true });
 
 // ------------------------------------------------------------------ clicks on cards
@@ -221,7 +224,7 @@ async function rateArtist(rating) {
 }
 function removeCards(key) {
   document.querySelectorAll(`.card.sq[data-key="${CSS.escape(key)}"]`).forEach(x => { x.classList.add("leaving"); setTimeout(() => x.remove(), 350); });
-  const i = items.findIndex(r => r.key === key); if (i >= 0) { items.splice(i, 1); total--; }
+  const i = items.findIndex(r => r.key === key); if (i >= 0) { items.splice(i, 1); total--; offset = Math.max(0, offset - 1); }
 }
 async function act(key, action) {
   const r = REG.get(key) || current || { key, name: key };
