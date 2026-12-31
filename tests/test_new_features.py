@@ -44,9 +44,10 @@ def test_taste_mute_and_boost_affect_profile():
 
 
 def test_taste_route_and_adjust():
-    db.set_meta("taste", [["shoegaze", 0.7], ["ambient", 0.3]])
+    db.set_meta("taste", [{"tag": "shoegaze", "w": 0.7}, {"tag": "ambient", "w": 0.3}])
+    db.set_meta("seeds", {"radiohead": {"name": "Radiohead", "w": 1.0}})
     r = c.get("/api/taste")
-    assert r.status_code == 200 and r.json()["tags"][0]["f"] == "shoegaze"
+    assert r.status_code == 200 and r.json()["tags"][0]["label"] == "shoegaze"
     r2 = c.post("/api/taste/adjust", json={"feature": "shoegaze", "action": "boost"}, headers=APP)
     assert r2.status_code == 200 and "shoegaze" in r2.json()["boosted"]
     c.post("/api/taste/adjust", json={"feature": "shoegaze", "action": "reset"}, headers=APP)

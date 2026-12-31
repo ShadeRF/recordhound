@@ -1640,7 +1640,16 @@ def taste_profile():
     seeds = db.get_meta("seeds") or {}
     if isinstance(seeds, dict):   # saved by the sync as {key: seed}, strongest first
         seeds = [{"key": k, "name": s.get("name") or k, "w": s.get("w")} for k, s in list(seeds.items())[:20]]
-    tags = [{"f": t, "label": t, "w": round(w, 5)} for t, w in taste[:40]] if taste and isinstance(taste[0], (list, tuple)) else taste[:40]
+    tags = []
+    for item in taste[:40]:
+        if isinstance(item, dict):
+            name = item.get("tag") or item.get("label") or item.get("f") or ""
+            if name:
+                tags.append({"f": name, "label": name, "w": round(item.get("w") or 0, 5)})
+        elif isinstance(item, (list, tuple)) and item:
+            tags.append({"f": item[0], "label": item[0], "w": round(item[1] if len(item) > 1 else 0, 5)})
+        elif isinstance(item, str):
+            tags.append({"f": item, "label": item, "w": 0})
     return _fast({"tags": tags, "seeds": seeds[:20],
                   "muted": list(config.TASTE_MUTE), "boosted": list(config.TASTE_BOOST)})
 
