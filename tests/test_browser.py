@@ -903,6 +903,9 @@ def test_play_buttons_use_spotify_when_connected_and_fall_back_to_previews(page,
         def can_play(self):
             return True
 
+        def can_playlist(self):
+            return True
+
         def find(self, kind, title, artist, isrc=None):
             return "a" * 22 if title in ("On Spotify", "Spotify Album") else None
 

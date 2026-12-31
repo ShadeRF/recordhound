@@ -2,6 +2,7 @@ import asyncio
 import hmac
 import json
 import logging
+import math
 import os
 import secrets
 import urllib.parse
@@ -164,6 +165,8 @@ def status():
         "plex_url": config.PLEX_URL, "plex_machine": db.get_meta("plex_machine"),
         "spotify": bool(config.SPOTIFY_REFRESH_TOKEN), "auth": auth.enabled(), "user": config.AUTH_USERNAME,
         "spotify_play": bool(config.SPOTIFY_REFRESH_TOKEN and config.SPOTIFY_PLAY and db.get_meta("spotify_can_play") is not False),
+        # False once we know the connection was made before playlists were allowed: the page asks to reconnect
+        "spotify_can_playlist": db.get_meta("spotify_can_playlist") if config.SPOTIFY_REFRESH_TOKEN else None,
         "history": db.history_counts(),
     }
 
@@ -1170,6 +1173,7 @@ def _spotify_client():
         return _sp["client"]
     sp = Spotify(config.SPOTIFY_CLIENT_ID, config.SPOTIFY_REFRESH_TOKEN, lambda t: config.save({"SPOTIFY_REFRESH_TOKEN": t}))
     db.set_meta("spotify_can_play", sp.can_play())
+    db.set_meta("spotify_can_playlist", sp.can_playlist())
     _sp.update(client=sp, at=time.time(), token=config.SPOTIFY_REFRESH_TOKEN)
     return sp
 
@@ -1294,6 +1298,7 @@ def _spotify_connect(code, attempt):
     config.save({"SPOTIFY_REFRESH_TOKEN": token, "SPOTIFY_CONNECTED_AT": int(time.time())})
     db.set_meta("spotify_error", None)
     db.set_meta("spotify_can_play", None)   # known again the next time it signs in
+    db.set_meta("spotify_can_playlist", None)
     return token
 
 
@@ -1405,7 +1410,7 @@ def get_settings():
                       "spotify_export_old": bool(db.get_meta("spotify_export_at") and not db.get_meta("spotify_export_v"))},
             "spotify_redirect": spotify_redirect(config.SPOTIFY_REDIRECT_URI), "spotify_helper": SPOTIFY_HELPER,
             "spotify_loopback": SPOTIFY_LOOPBACK, "spotify_error": db.get_meta("spotify_error"),
-            "spotify_can_play": db.get_meta("spotify_can_play")}
+            "spotify_can_play": db.get_meta("spotify_can_play"), "spotify_can_playlist": db.get_meta("spotify_can_playlist")}
 
 
 def _resolve(values):
@@ -1672,7 +1677,8 @@ def spotify_discovery_playlist():
         raise HTTPException(400, "No picks yet. Run a sync first.")
     try:
         if not _spotify_client().can_playlist():
-            raise HTTPException(400, "Reconnect Spotify in Settings once to allow creating playlists")
+            db.set_meta("spotify_can_playlist", False)
+            raise HTTPException(400, "Reconnect Spotify once so Recordhound can make playlists")
         uris, artists = [], 0
         for r in picks:
             got = _with_spotify(lambda sp, n=r["name"]: sp.artist_top_track_uris(n, limit=2))
@@ -1695,6 +1701,28 @@ def rotate_webhook_token():
     tok = _sec.token_urlsafe(24)
     config.save({"WEBHOOK_TOKEN": tok})
     return {"ok": True, "token": tok}
+
+
+def _webhook_is_mine(payload):
+    """Plex sends webhooks for everyone who plays from your server. Only your own plays and ratings (or those of the
+    Plex Home user chosen in Settings) should shape your picks. Plex marks events from the account that set up the
+    webhook with "user": true. Payloads without Plex's fields (Tautulli's are whatever you configure) are trusted."""
+    acct = payload.get("Account") or {}
+    if not acct and "user" not in payload:
+        return True
+    if config.PLEX_USER:
+        want = config.PLEX_USER.strip().lower()
+        return want in (str(acct.get("id", "")).strip().lower(), str(acct.get("title", "")).strip().lower())
+    return payload.get("user") is True
+
+
+def _webhook_rating(payload):
+    """Plex's 0-10 rating, or None if it isn't a real number in range."""
+    try:
+        r = float(payload.get("rating"))
+    except (TypeError, ValueError):
+        return None
+    return r if math.isfinite(r) and 0 <= r <= 10 else None
 
 
 @app.post("/api/webhook/{token}")
@@ -1720,7 +1748,7 @@ async def incoming_webhook(token: str, request: Request):
     event = (payload.get("event") or payload.get("eventType") or "").lower()
     changed = False
     meta = payload.get("Metadata") or {}
-    if meta and event in ("media.scrobble", "media.rate"):
+    if meta and event in ("media.scrobble", "media.rate") and _webhook_is_mine(payload):
         aname = meta.get("grandparentTitle") or meta.get("parentTitle") or meta.get("title") or ""
         ak = artist_key(aname)
         if ak and ak in db.library_map():
@@ -1728,8 +1756,8 @@ async def incoming_webhook(token: str, request: Request):
                 db.conn().execute("UPDATE library SET plays = COALESCE(plays, 0) + 1, last_played = ? WHERE key = ?",
                                   (int(time.time()), ak))
                 db.commit(); db.bump(); changed = True
-            elif event == "media.rate" and payload.get("rating") is not None:
-                db.set_library_rating(ak, float(payload["rating"])); changed = True
+            elif event == "media.rate" and meta.get("type") == "artist" and _webhook_rating(payload) is not None:
+                db.set_library_rating(ak, _webhook_rating(payload)); changed = True   # an album's or track's rating isn't the artist's
     if event in ("artistadd", "download", "albumdownload", "grab"):
         aname = (payload.get("artist") or {}).get("name") or ""
         if aname:

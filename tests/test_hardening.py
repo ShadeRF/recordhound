@@ -207,6 +207,9 @@ def test_a_spotify_sign_in_ended_early_is_renewed_once(monkeypatch):
         def can_play(self):
             return True
 
+        def can_playlist(self):
+            return True
+
         def play(self, kind, sid, on):
             if self.first:
                 raise clients.SpotifyExpired("ended")

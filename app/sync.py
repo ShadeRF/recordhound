@@ -271,6 +271,7 @@ class Syncer:
         """Top, followed and saved artists for your taste, plus your Liked Songs for Liked, not owned."""
         sp = Spotify(config.SPOTIFY_CLIENT_ID, config.SPOTIFY_REFRESH_TOKEN, lambda t: config.save({"SPOTIFY_REFRESH_TOKEN": t}))
         db.set_meta("spotify_can_play", sp.can_play())
+        db.set_meta("spotify_can_playlist", sp.can_playlist())
         rows = sp.history()
         try:
             db.set_meta("spotify_liked", sp.liked_tracks())

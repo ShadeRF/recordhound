@@ -734,7 +734,8 @@ async function loadTaste() {
     ? `<div class="scard"><h3 style="margin:0 0 10px">Genres &amp; scenes</h3><div class="chips">${d.tags.map(chip).join("")}</div></div>`
     : `<div class="empty">Run a sync first to build your taste profile.</div>`;
   listShell("Your Taste", "Genres and scenes shaping your picks. Use ↑ to boost or × to mute any tag.", body,
-    lastStatus.spotify ? `<div class="lib-tools"><button class="btn primary" id="spMakePl">Make Spotify discovery playlist</button></div>` : "");
+    lastStatus.spotify ? `<div class="lib-tools"><button class="btn primary" id="spMakePl">Make Spotify discovery playlist</button>
+      ${lastStatus.spotify_can_playlist === false ? `<span class="muted">Reconnect Spotify once to allow this. <button class="link accent" id="spPlReconnect">Reconnect</button></span>` : ""}</div>` : "");
 }
 $("listBody").addEventListener("click", async e => {
   const tf = e.target.closest("[data-taste-f]");
@@ -746,13 +747,18 @@ $("listBody").addEventListener("click", async e => {
     } catch (err) { toast(err.message); }
     return;
   }
+  if (e.target.id === "spPlReconnect") { openSetting("spotify"); return; }
   if (e.target.id === "spMakePl") {
     const b = e.target; b.disabled = true; b.textContent = "Building playlist…";
     try {
       const res = await api("/api/spotify/playlist", { method: "POST" });
       toast(`Updated Spotify playlist (${res.tracks} tracks from ${res.artists} picks)`,
         res.url ? { label: "Open in Spotify", fn: () => window.open(webUrl(res.url), "_blank", "noopener") } : null);
-    } catch (err) { toast(err.message); }
+    } catch (err) {
+      // made before playlists were allowed: one click to the Spotify card to reconnect
+      if (/reconnect/i.test(err.message)) { lastStatus.spotify_can_playlist = false; toast(err.message, { label: "Reconnect", fn: () => openSetting("spotify") }); }
+      else toast(err.message);
+    }
     b.disabled = false; b.textContent = "Make Spotify discovery playlist";
   }
 });
@@ -1351,7 +1357,8 @@ function renderSettings() {
       <h4>2 · Connect your account</h4>
       <p class="sub">Keeps your top artists, followed artists, saved albums and Liked Songs up to date on every sync, and lets play buttons play full songs. Spotify only allows this through a personal developer app, which needs Spotify Premium and works for up to 5 people.</p>
       ${spConnected ? `<p>✓ Connected${spAge != null ? ` ${spAge} day${spAge === 1 ? "" : "s"} ago` : ""}. ${S.stats.history.spotify ? `${S.stats.history.spotify} artists.` : ""}
-          ${S.spotify_can_play === false ? `<b>Reconnect once so play buttons can start songs in your Spotify app.</b>` : ""}</p>
+          ${S.spotify_can_play === false ? `<b>Reconnect once so play buttons can start songs in your Spotify app.</b>` : ""}
+          ${S.spotify_can_playlist === false ? `<b>Reconnect once so Recordhound can make your Spotify discovery playlist.</b>` : ""}</p>
         <div class="opt"><label class="inline"><input type="checkbox" data-k="SPOTIFY_PLAY" ${val("SPOTIFY_PLAY") ? "checked" : ""}> Play buttons play the full song in Spotify ${srcTag("SPOTIFY_PLAY")}</label>
           <p class="help">In the Spotify app on your computer, or on your phone when you're browsing on it; never on a speaker, receiver or TV. Songs that aren't on Spotify, or times no Spotify app is open, get the 30-second preview. Turn it off to always hear previews.</p></div><p>
           ${spAge != null && spAge > 160 ? `<b>Spotify ends connections after six months, so reconnect soon.</b>` : ""}</p>
