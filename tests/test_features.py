@@ -147,7 +147,7 @@ def test_pipeline_features(monkeypatch):
     made = {}
 
     class FakePlexAPI:
-        def __init__(self, *a):
+        def __init__(self, *a, **k):   # Plex now also takes user= and pin=
             pass
 
         def machine_id(self):

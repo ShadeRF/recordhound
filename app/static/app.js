@@ -28,6 +28,10 @@ const initials = n => esc((n || "?").replace(/^the\s+/i, "").split(/\s+/).slice(
 const enc = s => encodeURIComponent(s ?? "").replace(/['()*!]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase());
 // Only web addresses become links: never javascript: or anything else from outside data.
 const webUrl = u => typeof u === "string" && /^https?:\/\//i.test(u) ? u : "";
+// Image URLs: http(s) or a same-origin path (/api/cover/...), never javascript: or protocol-relative //.
+const imgUrl = u => typeof u === "string" && (/^https?:\/\//i.test(u) || /^\/(?!\/)/.test(u)) ? u : "";
+// Image URLs going into CSS url(...): must be a safe image URL with no quotes, brackets or spaces that could break out.
+const cssUrl = u => { u = imgUrl(u); return u && !/['"()\\\s]/.test(u) ? u : ""; };
 const artURL = r => `/api/art/${enc(r.key)}?name=${enc(r.name)}`;
 const SRC = { lastfm: ["last.fm", "Last.fm"], listenbrainz: ["listenbrainz.org", "ListenBrainz"], spotify: ["spotify.com", "Spotify"], spotify_export: ["spotify.com", "Spotify history"], plex_comp: ["plex.tv", "Soundtracks & compilations in Plex"], youtube_music: ["music.youtube.com", "YouTube Music"] };
 
@@ -94,10 +98,10 @@ function card(r, opt = {}) {
     ${why ? `<div class="why">${why}</div>` : ""}</div>`;
 }
 function albumCard(a, opt = {}) {
-  const k = a.artist_key || "";
+  const k = a.artist_key || "", cov = imgUrl(a.cover);
   return `<div class="card al" data-key="${esc(k)}" data-name="${esc(a.artist || "")}" tabindex="0">
-    <div class="poster">${a.cover ? `<img loading="lazy" src="${esc(a.cover)}" alt="${esc(a.title)}" data-fallback="alt">` : `<span>${esc(a.title)}</span>`}</div>
-    ${upcoming(a.date) ? `<span class="match taste">${esc(fmtDate(a.date))}</span>` : ""}
+    <div class="poster">${cov ? `<img loading="lazy" src="${esc(cov)}" alt="${esc(a.title)}" data-fallback="alt">` : `<span>${esc(a.title)}</span>`}</div>
+    ${upcoming(a.date) ? `<span class="match taste">${esc(fmtDate(a.date))}</span>` : a.in_lidarr ? `<span class="match own">${ICON.check} Lidarr</span>` : ""}
     <div class="t" title="${esc(a.title)}">${esc(a.title)}</div>
     <div class="s"><b>${esc(a.artist || "")}</b>${a.date && !opt.noYear ? " · " + esc(a.date.slice(0, 4)) : ""}${a.type === "ep" ? " · EP" : ""}</div>
     ${opt.role ? `<div class="why"><div class="lbl">${esc(opt.role)}</div></div>` : ""}</div>`;
@@ -370,15 +374,16 @@ function renderDrawer(r, loading) {
   const b = r.because || [];
   const srcs = Object.entries(r.sources || {});
   const plex = r.owned && r.plex_key && lastStatus.plex_machine ? `https://app.plex.tv/desktop/#!/server/${encodeURIComponent(lastStatus.plex_machine)}/details?key=${encodeURIComponent("/library/metadata/" + r.plex_key)}` : "";
+  const pic = imgUrl(r.picture), heroPic = cssUrl(r.picture);
   $("drawer").innerHTML = `
-    <div class="d-hero blur" ${r.picture ? `style="background-image:url(${esc(r.picture)})"` : ""}>
+    <div class="d-hero blur" ${heroPic ? `style="background-image:url(${esc(heroPic)})"` : ""}>
       <div class="d-top">
         <button class="ibtn" ${prev != null ? `data-nav="${esc(prev)}"` : "disabled"} title="Previous (←)">${ICON.left}</button>
         <button class="ibtn" ${next != null ? `data-nav="${esc(next)}"` : "disabled"} title="Next (→)">${ICON.right}</button>
         <span style="flex:1"></span><button class="ibtn" data-close title="Close (Esc)">×</button>
       </div>
       <div class="d-head">
-        ${r.picture ? `<img class="d-art" src="${esc(r.picture)}" alt="">` : `<div class="d-art" style="display:grid;place-items:center;font:700 44px Georgia,serif;color:#6b625a">${initials(r.name)}</div>`}
+        ${pic ? `<img class="d-art" src="${esc(pic)}" alt="">` : `<div class="d-art" style="display:grid;place-items:center;font:700 44px Georgia,serif;color:#6b625a">${initials(r.name)}</div>`}
         <div class="d-titles">
           <h2>${esc(r.name)}</h2>
           <div class="meta">${[r.listeners ? fmtN(r.listeners) + " Last.fm listeners" : "", r.fans ? fmtN(r.fans) + " Deezer fans" : ""].filter(Boolean).join(" · ")}</div>
@@ -691,7 +696,7 @@ async function loadGaps() {
     <label class="inline"><input type="checkbox" data-gap-opt="GAPS_SPECIAL" ${d.special ? "checked" : ""}> Remixes, live albums, compilations and reissues</label></div>`;
   listShell("Albums you're missing", `${what.length > 1 ? what.slice(0, -1).join(", ") + " and " + what.at(-1) : "Albums"} from artists you already collect, most popular first.`.replace(/^./, c => c.toUpperCase()),
     d.groups.length ? gapSections(d.groups, g => g.albums.length, (g, few) => `<div class="gap${few ? " few" : ""}" style="--n:${g.albums.length}"><div class="gap-head" data-open-artist="${esc(g.key)}">
-        <span class="gap-ph" style="background-image:url('${esc(g.picture || "")}')"></span>
+        <span class="gap-ph" ${cssUrl(g.picture) ? `style="background-image:url('${esc(cssUrl(g.picture))}')"` : ""}></span>
         <div><h3 title="${esc(g.name)}">${esc(g.name)}</h3><div class="muted">You have ${g.owned} of ${g.total}</div><div class="meter"><i style="width:${Math.round(g.owned / g.total * 100)}%"></i></div></div></div>
         <div class="hwrap"><button class="scroll-btn l" aria-label="Scroll left">${ICON.left}</button><div class="hscroll" data-list>${g.albums.map(a => albumCard(a)).join("")}</div><button class="scroll-btn r" aria-label="Scroll right">${ICON.right}</button></div></div>`)
       : `<div class="empty">${d.at ? "Nothing missing. Your collection is complete." : "This fills in after your next full sync."}</div>`, opts);
@@ -711,6 +716,46 @@ async function loadReleases() {
   listShell("New from artists you love", "Albums and EPs from the last four months, plus anything announced.",
     d.items.length ? `<div class="grid" data-list>${d.items.map(a => albumCard(a, { role: upcoming(a.date) ? "" : fmtDate(a.date), noYear: true })).join("")}</div>` : `<div class="empty">${d.at ? "Nothing new yet." : "This fills in after your next full sync."}</div>`);
 }
+async function loadTaste() {
+  listShell("Your Taste", "What Recordhound has learned from your Plex library and listening history.", `<div class="grid">${skeleton(6)}</div>`);
+  const my = ++listSeq; let d;
+  try { d = await api("/api/taste"); } catch (e) { if (my === listSeq) listShell("Your Taste", esc(e.message), ""); return; }
+  if (my !== listSeq) return;
+  const muted = new Set((d.muted || []).map(x => x.toLowerCase())), boosted = new Set((d.boosted || []).map(x => x.toLowerCase()));
+  const chip = t => {
+    const f = String(t.f || t.label || "").toLowerCase(), isM = muted.has(f), isB = boosted.has(f);
+    return `<span class="rm" style="${isM ? "opacity:.5;text-decoration:line-through" : isB ? "border-color:var(--accent)" : ""}">
+      ${esc(t.label || t.f)}
+      <button type="button" data-taste-f="${esc(f)}" data-taste-act="${isB ? "reset" : "boost"}" title="${isB ? "Remove boost" : "Boost"}">${isB ? "★" : "↑"}</button>
+      <button type="button" data-taste-f="${esc(f)}" data-taste-act="${isM ? "reset" : "mute"}" title="${isM ? "Unmute" : "Mute"}">${isM ? "↺" : "×"}</button>
+    </span>`;
+  };
+  const body = (d.tags && d.tags.length)
+    ? `<div class="scard"><h3 style="margin:0 0 10px">Genres &amp; scenes</h3><div class="chips">${d.tags.map(chip).join("")}</div></div>`
+    : `<div class="empty">Run a sync first to build your taste profile.</div>`;
+  listShell("Your Taste", "Genres and scenes shaping your picks. Use ↑ to boost or × to mute any tag.", body,
+    lastStatus.spotify ? `<div class="lib-tools"><button class="btn primary" id="spMakePl">Make Spotify discovery playlist</button></div>` : "");
+}
+$("listBody").addEventListener("click", async e => {
+  const tf = e.target.closest("[data-taste-f]");
+  if (tf) {
+    try {
+      await api("/api/taste/adjust", { method: "POST", body: JSON.stringify({ feature: tf.dataset.tasteF, action: tf.dataset.tasteAct }) });
+      toast(tf.dataset.tasteAct === "mute" ? "Muted — re-scoring picks" : tf.dataset.tasteAct === "boost" ? "Boosted — re-scoring picks" : "Reset — re-scoring picks");
+      loadTaste();
+    } catch (err) { toast(err.message); }
+    return;
+  }
+  if (e.target.id === "spMakePl") {
+    const b = e.target; b.disabled = true; b.textContent = "Building playlist…";
+    try {
+      const res = await api("/api/spotify/playlist", { method: "POST" });
+      toast(`Updated Spotify playlist (${res.tracks} tracks from ${res.artists} picks)`,
+        res.url ? { label: "Open in Spotify", fn: () => window.open(webUrl(res.url), "_blank", "noopener") } : null);
+    } catch (err) { toast(err.message); }
+    b.disabled = false; b.textContent = "Make Spotify discovery playlist";
+  }
+});
 
 let libItems = [], libTotal = 0, libQ = "", libTimer = null;
 // 25, 50, 100, 250, but never more than there are: 60 albums gives 25, 50 and "All 60"
@@ -1199,7 +1244,11 @@ function svcCard(id, status) {
     ${c.key ? `<div class="field"><label>${c.keyLabel} ${srcTag(c.key)}</label>${input(c.key)}${c.keyHelp ? `<div class="help">${c.keyHelp}</div>` : ""}</div>` : ""}
     ${c.user ? `<div class="field"><label>Username ${srcTag(c.user)}</label>${input(c.user, "text", "your username")}${c.userHelp ? `<div class="help">${c.userHelp}</div>` : ""}</div>` : ""}
     <div class="testrow"><button class="btn" data-test="${id}">Test connection</button><span class="tres" id="tres-${id}"></span></div>
-    ${id === "plex" ? `<div id="plexLibs"></div>` : ""}`;
+    ${id === "plex" ? `<div id="plexLibs"></div>
+      <div class="field"><label>Plex Home user ${srcTag("PLEX_USER")}</label>${input("PLEX_USER", "text", "Leave empty for server owner")}
+        <div class="help">Optional: enter a Plex Home / managed user's name or ID to read their plays and ratings instead of the server owner's.</div></div>
+      <div class="field"><label>User PIN ${srcTag("PLEX_USER_PIN")}</label>${input("PLEX_USER_PIN")}
+        <div class="help">Only needed if that Plex Home user has a PIN.</div></div>` : ""}`;
   // Every connection folds the same way. A card opens by itself when it needs attention:
   // a required one that isn't set up, or any whose last test failed.
   if (!c.optional && !set) openCards.add(id);
@@ -1366,6 +1415,20 @@ function renderSettings() {
       <div class="danger"><button class="btn" id="setSync">Sync now</button><button class="btn warn" data-maint="clear-cache">Clear lookup cache</button>
         <button class="btn warn" data-maint="clear-feedback">Reset all feedback</button><span class="muted" id="fbCount" style="align-self:center">${(st.feedback || 0).toLocaleString()} artist${st.feedback === 1 ? "" : "s"}</span></div>
     </div>`)],
+    ["alerts", "Alerts &amp; webhooks", setSection("alerts", "Alerts &amp; webhooks", `
+      ${foldCard("notify", "Release alerts", pill(!!(val("NOTIFY_URL") || (val("NOTIFY_PUSHOVER_TOKEN") && val("NOTIFY_PUSHOVER_USER")))),
+        "Get a message when an artist you love drops or announces a new album.", `
+        <div class="field"><label>Webhook URL ${srcTag("NOTIFY_URL")}</label>${input("NOTIFY_URL", "password", "Discord, ntfy, or JSON webhook URL")}
+          <div class="help">Supports Discord webhooks, ntfy topics (e.g. <code>https://ntfy.sh/your-topic</code>), or any generic JSON webhook.</div></div>
+        <div class="field"><label>Pushover app token ${srcTag("NOTIFY_PUSHOVER_TOKEN")}</label>${input("NOTIFY_PUSHOVER_TOKEN")}</div>
+        <div class="field"><label>Pushover user key ${srcTag("NOTIFY_PUSHOVER_USER")}</label>${input("NOTIFY_PUSHOVER_USER")}</div>
+        <div class="testrow"><button class="btn" data-test="notify">Send test alert</button><span class="tres" id="tres-notify"></span></div>`)}
+      ${foldCard("webhooks", "Incoming webhooks", pill(!!val("WEBHOOK_TOKEN"), "Enabled", "Off"),
+        "Update plays, ratings and Lidarr additions right away, between nightly syncs.", `
+        <div class="field"><label>Webhook URL</label><div><code id="whUrl">${val("WEBHOOK_TOKEN") ? `${esc(location.origin)}/api/webhook/••••••••` : "Not created yet"}</code>
+          <div class="filerow" style="margin-top:8px"><button class="btn" id="rotWebhook">${val("WEBHOOK_TOKEN") ? "Rotate webhook URL" : "Create webhook URL"}</button></div>
+          <div class="help">Paste this URL into Plex (Settings → Webhooks), Tautulli, or Lidarr.</div></div></div>`)}`,
+      "Stay up to date automatically.")],
     ["signin", "Sign-in", setSection("signin", "Sign-in", `<div class="scard">
       ${lastStatus.auth ? `<p class="sub">Sign-in is on for <b>${esc(lastStatus.user)}</b>.</p>
         <div class="filerow"><button class="btn" id="authChange">Change password</button><button class="btn warn" id="authOff">Turn off sign-in</button><button class="btn" id="logout">Sign out</button></div>
@@ -1460,6 +1523,10 @@ $("settingsBody").addEventListener("click", async e => {
     return;
   }
   if (id === "adoptEnv") { try { S = await api("/api/settings/adopt-env", { method: "POST" }); renderSettings(); toast("Moved into Recordhound"); } catch (err) { toast(err.message); } return; }
+  if (id === "rotWebhook") {
+    try { const d = await api("/api/settings/webhook-token", { method: "POST" }); const u = `${location.origin}/api/webhook/${d.token}`;
+      if ($("whUrl")) $("whUrl").textContent = u; toast("Webhook URL created — copy it now (it won't be shown again)"); } catch (err) { toast(err.message); } return;
+  }
   if (id === "spConnect" || id === "spReconnect") {
     if (dirty) { toast("Save your changes first"); return; }
     try {
@@ -1535,7 +1602,7 @@ $("saveBtn").onclick = async () => {
 window.addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
 
 // ------------------------------------------------------------------ router
-const VIEWS = ["home", "setup", "picks", "stream", "liked", "library", "saved", "rate", "history", "settings", "search", "like", "gaps", "releases"];
+const VIEWS = ["home", "setup", "picks", "stream", "liked", "library", "saved", "rate", "taste", "history", "settings", "search", "like", "gaps", "releases"];
 function showView(v, keepFilters) {
   view = v;
   if (v !== "search") $("gq").value = "";
@@ -1560,6 +1627,7 @@ function showView(v, keepFilters) {
   if (v === "home") loadHome();
   if (v === "saved") loadSaved();
   if (v === "rate") loadRate();
+  if (v === "taste") loadTaste();
   if (v === "history") loadHistory();
   if (v === "settings") loadSettings();
   if (v === "setup") loadSetup();

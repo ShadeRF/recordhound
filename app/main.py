@@ -356,7 +356,7 @@ def cover(rk: str):
     if not path or not config.PLEX_URL or not config.PLEX_TOKEN:
         raise HTTPException(404, "no cover")
     try:
-        data, ctype = Plex(config.PLEX_URL, config.PLEX_TOKEN).thumb(path)
+        data, ctype = Plex(config.PLEX_URL, config.PLEX_TOKEN, user=config.PLEX_USER, pin=config.PLEX_USER_PIN).thumb(path)
     except Exception:
         raise HTTPException(404, "no cover")
     return Response(data, media_type=ctype if ctype.startswith("image/") else "image/jpeg")
@@ -373,7 +373,7 @@ def make_playlist(body: PlaylistBody):
     if not rks:
         raise HTTPException(400, "No unplayed albums yet. Run a sync first.")
     try:
-        plex = Plex(config.PLEX_URL, config.PLEX_TOKEN)
+        plex = Plex(config.PLEX_URL, config.PLEX_TOKEN, user=config.PLEX_USER, pin=config.PLEX_USER_PIN)
         machine = db.get_meta("plex_machine") or plex.machine_id()
         # Only ever remove the playlist Recordhound made last time, never one that just shares the name.
         mine = db.get_meta("plex_playlist_rk")
@@ -422,6 +422,7 @@ def liked():
     hidden, added = set(db.get_meta("liked_hidden", [])), set(db.get_meta("liked_lidarr", []))
     links = db.get_meta("single_links") or {}
     lidarr = set(db.get_meta("lidarr_keys", []))
+    lid_albs = {(a["artist_key"], a["album_key"]) for a in (db.get_meta("lidarr_albums") or [])}
     groups = {}
     for t in tracks:
         if _owned_rk(t, songs):
@@ -432,11 +433,13 @@ def liked():
             out["hidden"] += 1
             continue
         artist = t.get("album_artist") or (t.get("artists") or [""])[0]
-        g = groups.setdefault(gid, {"id": gid, "title": link["title"] if link else t.get("album"), "artist": artist, "artist_key": artist_key(artist),
+        title = link["title"] if link else t.get("album")
+        g = groups.setdefault(gid, {"id": gid, "title": title, "artist": artist, "artist_key": artist_key(artist),
                                     "cover": t.get("cover") if not link else (link.get("cover") or t.get("cover")),
                                     "year": (link or t).get("year"), "type": link["type"] if link else t.get("album_type"),
                                     "linked": bool(link),
-                                    "added_at": t.get("added_at"), "songs": [], "tracks": [], "requested": gid in added,
+                                    "added_at": t.get("added_at"), "songs": [], "tracks": [],
+                                    "requested": gid in added or (artist_key(artist), album_key(title)) in lid_albs,
                                     "artist_in_lidarr": artist_key(artist) in lidarr})
         g["songs"].append(t.get("title"))
         g["tracks"].append({"id": t.get("id"), "title": t.get("title"), "added_at": t.get("added_at"), "single": t.get("album") if link else None})
@@ -501,7 +504,7 @@ def liked_playlist():
     if not rks:
         raise HTTPException(400, "None of your liked songs are in Plex yet." if songs else "This works after your next sync.")
     try:
-        plex = Plex(config.PLEX_URL, config.PLEX_TOKEN)
+        plex = Plex(config.PLEX_URL, config.PLEX_TOKEN, user=config.PLEX_USER, pin=config.PLEX_USER_PIN)
         machine = db.get_meta("plex_machine") or plex.machine_id()
         mine = db.get_meta("plex_liked_playlist_rk")   # only ever replace the playlist made here
         new = plex.replace_playlist(LIKED_PLAYLIST, rks, machine, [mine] if mine else [])
@@ -631,7 +634,7 @@ def name_check():
     info = {}
     if rows and config.PLEX_URL and config.PLEX_TOKEN:   # the real title and file for each, from Plex
         try:
-            plex = Plex(config.PLEX_URL, config.PLEX_TOKEN)
+            plex = Plex(config.PLEX_URL, config.PLEX_TOKEN, user=config.PLEX_USER, pin=config.PLEX_USER_PIN)
             rks = [r["rk"] for r in rows if r.get("rk")]
             for i in range(0, len(rks), 50):
                 for m in plex._get("/library/metadata/" + ",".join(str(x) for x in rks[i:i + 50])).get("Metadata", []):
@@ -666,13 +669,22 @@ of a real title; leave those as they are. {len(rows)} found{' (showing the first
 @app.get("/api/gaps")
 def gaps():
     g = db.get_meta("gaps") or {}
-    return _fast({"at": g.get("at"), "groups": _gap_groups(), "eps": config.GAPS_EPS, "special": config.GAPS_SPECIAL})
+    groups = _gap_groups()
+    lid_albs = {(a["artist_key"], a["album_key"]) for a in (db.get_meta("lidarr_albums") or [])}
+    if lid_albs:
+        groups = [{**grp, "albums": [{**al, "in_lidarr": (grp["key"], album_key(al.get("title"))) in lid_albs}
+                                      for al in grp.get("albums", [])]} for grp in groups]
+    return _fast({"at": g.get("at"), "groups": groups, "eps": config.GAPS_EPS, "special": config.GAPS_SPECIAL})
 
 
 @app.get("/api/releases")
 def releases():
     r = db.get_meta("releases") or {}
-    return _fast({"at": r.get("at"), "items": r.get("items", [])})
+    lid_albs = {(a["artist_key"], a["album_key"]) for a in (db.get_meta("lidarr_albums") or [])}
+    items = r.get("items", [])
+    if lid_albs:
+        items = [{**it, "in_lidarr": (it.get("artist_key"), album_key(it.get("title"))) in lid_albs} for it in items]
+    return _fast({"at": r.get("at"), "items": items})
 
 
 # ======================================================================= one artist
@@ -999,7 +1011,7 @@ def rate(body: RateBody):
         if body.rating is None:
             raise HTTPException(400, "Pick a rating")
         try:
-            Plex(config.PLEX_URL, config.PLEX_TOKEN).rate(lib["plex_key"], body.rating)
+            Plex(config.PLEX_URL, config.PLEX_TOKEN, user=config.PLEX_USER, pin=config.PLEX_USER_PIN).rate(lib["plex_key"], body.rating)
         except Exception as e:
             raise HTTPException(502, f"Couldn't save the rating to Plex: {friendly_error(e)}")
         db.set_library_rating(body.key, body.rating)
@@ -1257,7 +1269,7 @@ def spotify_start(body: SpotifyStart | None = None):
 def _spotify_attempt(state):
     """The sign-in this server started, if state matches it and it isn't too old. Used once."""
     a = db.get_meta("spotify_auth") or {}
-    if not a.get("state") or not state or not secrets.compare_digest(str(state), a["state"]):
+    if not a.get("state") or not state or not secrets.compare_digest(str(state).encode(), str(a["state"]).encode()):
         return None
     if time.time() - a.get("at", 0) > SPOTIFY_ATTEMPT_MINUTES * 60:
         return None
@@ -1437,6 +1449,16 @@ def _short_version(v):
     return ".".join(str(v).split("-")[0].split(".")[:3])
 
 
+def _home_users(plex):
+    """Plex Home users, for picking whose taste to use. Optional: a server without Plex Home, a token that isn't the
+    owner's, or plex.tv being unreachable just means an empty list, never a failed connection test."""
+    try:
+        return plex.home_users()
+    except Exception as e:
+        log.info("Plex Home users unavailable: %s", security.redact(e))
+        return []
+
+
 @app.post("/api/settings/test/{service}")
 def test_service(service: str, values: dict):
     _guard_secrets(values)
@@ -1445,13 +1467,14 @@ def test_service(service: str, values: dict):
         if service == "plex":
             if not v["PLEX_URL"] or not v["PLEX_TOKEN"]:
                 raise APIError("Enter the Plex URL and token")
-            plex = Plex(v["PLEX_URL"], v["PLEX_TOKEN"])
+            plex = Plex(v["PLEX_URL"], v["PLEX_TOKEN"], user=v["PLEX_USER"], pin=v["PLEX_USER_PIN"])
             info = plex._get("/")
             libs = [{"title": d.get("title"), "type": d.get("type")} for d in plex.all_sections() if d.get("type") == "artist"]
+            users = _home_users(plex)
             who = f"Connected to {info.get('friendlyName') or 'Plex'}{' v' + _short_version(info['version']) if info.get('version') else ''}"
             if not libs:
-                return {"ok": False, "message": f"{who} · no music libraries"}
-            return {"ok": True, "message": f"{who} · {len(libs)} music librar{'y' if len(libs) == 1 else 'ies'}", "libraries": libs}
+                return {"ok": False, "message": f"{who} · no music libraries", "users": users}
+            return {"ok": True, "message": f"{who} · {len(libs)} music librar{'y' if len(libs) == 1 else 'ies'}", "libraries": libs, "users": users}
         if service == "lastfm":
             if not v["LASTFM_API_KEY"]:
                 if v["LASTFM_USERNAME"]:
@@ -1491,6 +1514,14 @@ def test_service(service: str, values: dict):
             Spotify(v["SPOTIFY_CLIENT_ID"], config.SPOTIFY_REFRESH_TOKEN,
                     lambda t: config.save({"SPOTIFY_REFRESH_TOKEN": t}))._get("/me")
             return {"ok": True, "message": "Connected to Spotify"}
+        if service == "notify":
+            from . import notify
+            if not (v["NOTIFY_URL"] or (v["NOTIFY_PUSHOVER_TOKEN"] and v["NOTIFY_PUSHOVER_USER"])):
+                raise APIError("Enter a Discord, ntfy or webhook URL, or Pushover keys")
+            sent = notify.send("Test alert", ["Recordhound alerts are working."],
+                               url=v["NOTIFY_URL"], pushover_token=v["NOTIFY_PUSHOVER_TOKEN"],
+                               pushover_user=v["NOTIFY_PUSHOVER_USER"])
+            return {"ok": True, "message": f"Sent a test alert to {', '.join(sent)}"}
         raise HTTPException(404, "unknown service")
     except HTTPException:
         raise
@@ -1587,3 +1618,133 @@ async def set_auth(body: AuthBody, request: Request, response: Response):
     await run_in_threadpool(config.save, {"AUTH_USERNAME": body.username.strip(), "AUTH_PASSWORD_HASH": hashed})
     auth.set_cookie(response, request, body.username.strip())
     return {"ok": True, "auth": True}
+
+
+# ======================================================================= Plex Home users, Your Taste, Spotify Playlist, Webhooks
+
+@app.get("/api/plex/users")
+def plex_home_users():
+    if not (config.PLEX_URL and config.PLEX_TOKEN):
+        return {"users": []}
+    return {"users": _home_users(Plex(config.PLEX_URL, config.PLEX_TOKEN))}
+
+
+@app.get("/api/taste")
+def taste_profile():
+    taste = db.get_meta("taste") or []
+    seeds = db.get_meta("seeds") or {}
+    if isinstance(seeds, dict):   # saved by the sync as {key: seed}, strongest first
+        seeds = [{"key": k, "name": s.get("name") or k, "w": s.get("w")} for k, s in list(seeds.items())[:20]]
+    tags = [{"f": t, "label": t, "w": round(w, 5)} for t, w in taste[:40]] if taste and isinstance(taste[0], (list, tuple)) else taste[:40]
+    return _fast({"tags": tags, "seeds": seeds[:20],
+                  "muted": list(config.TASTE_MUTE), "boosted": list(config.TASTE_BOOST)})
+
+
+class TasteAdjust(BaseModel):
+    feature: str
+    action: str   # mute | boost | reset
+
+
+@app.post("/api/taste/adjust")
+def taste_adjust(body: TasteAdjust):
+    f = (body.feature or "").strip().lower()
+    if not f or body.action not in ("mute", "boost", "reset"):
+        raise HTTPException(400, "Invalid taste adjustment")
+    muted = [x for x in config.TASTE_MUTE if x.lower() != f]
+    boosted = [x for x in config.TASTE_BOOST if x.lower() != f]
+    if body.action == "mute":
+        muted.append(f)
+    elif body.action == "boost":
+        boosted.append(f)
+    config.save({"TASTE_MUTE": muted, "TASTE_BOOST": boosted})
+    schedule_rescore(1)
+    return {"ok": True, "muted": muted, "boosted": boosted}
+
+
+@app.post("/api/spotify/playlist")
+def spotify_discovery_playlist():
+    """Create or update a private Spotify discovery playlist with 2 top tracks from your top 25 picks."""
+    if not config.SPOTIFY_REFRESH_TOKEN:
+        raise HTTPException(400, "Connect your Spotify account in Settings first")
+    fb = db.feedback()
+    picks = [r for r in db.recs("new") if r["key"] not in fb][:25]
+    if not picks:
+        raise HTTPException(400, "No picks yet. Run a sync first.")
+    try:
+        if not _spotify_client().can_playlist():
+            raise HTTPException(400, "Reconnect Spotify in Settings once to allow creating playlists")
+        uris, artists = [], 0
+        for r in picks:
+            got = _with_spotify(lambda sp, n=r["name"]: sp.artist_top_track_uris(n, limit=2))
+            if got:
+                uris.extend(got)
+                artists += 1
+        res = _with_spotify(lambda sp: sp.make_playlist("Recordhound: Top Picks", uris, config.SPOTIFY_PLAYLIST_ID))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, friendly_error(e))
+    if res["id"] != config.SPOTIFY_PLAYLIST_ID:
+        config.save({"SPOTIFY_PLAYLIST_ID": res["id"]})
+    return {"ok": True, "url": res["url"], "tracks": res["tracks"], "artists": artists}
+
+
+@app.post("/api/settings/webhook-token")
+def rotate_webhook_token():
+    import secrets as _sec
+    tok = _sec.token_urlsafe(24)
+    config.save({"WEBHOOK_TOKEN": tok})
+    return {"ok": True, "token": tok}
+
+
+@app.post("/api/webhook/{token}")
+async def incoming_webhook(token: str, request: Request):
+    """Receive Plex, Tautulli or Lidarr webhooks to update plays/ratings/Lidarr badges between nightly syncs."""
+    if not config.WEBHOOK_TOKEN or not hmac.compare_digest(token.encode(), config.WEBHOOK_TOKEN.encode()):
+        raise HTTPException(403, "Invalid webhook token")
+    ctype = (request.headers.get("content-type") or "").lower()
+    raw = await security.read_upload(request, 2 * 1024 * 1024, "Webhook payload too large")
+    payload = {}
+    if "multipart/form-data" in ctype:
+        m = re.search(rb'name="payload"\r?\n\r?\n(.*?)\r?\n--', raw, re.S)
+        if m:
+            try:
+                payload = json.loads(m.group(1).decode("utf-8", "replace"))
+            except ValueError:
+                payload = {}
+    else:
+        try:
+            payload = json.loads(raw.decode("utf-8", "replace")) if raw else {}
+        except ValueError:
+            payload = {}
+    event = (payload.get("event") or payload.get("eventType") or "").lower()
+    changed = False
+    meta = payload.get("Metadata") or {}
+    if meta and event in ("media.scrobble", "media.rate"):
+        aname = meta.get("grandparentTitle") or meta.get("parentTitle") or meta.get("title") or ""
+        ak = artist_key(aname)
+        if ak and ak in db.library_map():
+            if event == "media.scrobble":
+                db.conn().execute("UPDATE library SET plays = COALESCE(plays, 0) + 1, last_played = ? WHERE key = ?",
+                                  (int(time.time()), ak))
+                db.commit(); db.bump(); changed = True
+            elif event == "media.rate" and payload.get("rating") is not None:
+                db.set_library_rating(ak, float(payload["rating"])); changed = True
+    if event in ("artistadd", "download", "albumdownload", "grab"):
+        aname = (payload.get("artist") or {}).get("name") or ""
+        if aname:
+            ak = artist_key(aname)
+            keys = set(db.get_meta("lidarr_keys", []))
+            if ak not in keys:
+                keys.add(ak)
+                db.set_meta("lidarr_keys", sorted(keys)); changed = True
+            al = payload.get("album") or {}
+            if al.get("title"):
+                albs = list(db.get_meta("lidarr_albums") or [])
+                entry = {"artist_key": ak, "album_key": album_key(al["title"]), "title": al["title"], "mbid": al.get("foreignAlbumId")}
+                if not any(x["artist_key"] == ak and x["album_key"] == entry["album_key"] for x in albs):
+                    albs.append(entry)
+                    db.set_meta("lidarr_albums", albs); changed = True
+    if changed:
+        schedule_rescore(15)
+    return {"ok": True, "event": event, "updated": changed}

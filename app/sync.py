@@ -62,7 +62,8 @@ def _same_album(ak, when, seen):
 
 class Syncer:
     def __init__(self, plex_factory=None, lastfm_factory=None, deezer_factory=None, sources=None, artist_factory=None):
-        self.plex_factory = plex_factory or (lambda: Plex(config.PLEX_URL, config.PLEX_TOKEN, config.PLEX_LIBRARIES))
+        self.plex_factory = plex_factory or (lambda: Plex(config.PLEX_URL, config.PLEX_TOKEN, config.PLEX_LIBRARIES,
+                                                          config.PLEX_USER, config.PLEX_USER_PIN))
         self.lastfm_factory = lastfm_factory or (lambda: LastFM(config.LASTFM_API_KEY))   # scrobble history
         self.deezer_factory = deezer_factory or Deezer
         # artist data: () -> (client, cache prefix, warning). Last.fm with a working key, free sources otherwise.
@@ -101,6 +102,14 @@ class Syncer:
                     self.link_singles()
                 except Exception as e:
                     self._warn(f"Singles: {friendly_error(e)}")
+                try:
+                    self._notify_releases()
+                except Exception as e:
+                    self._warn(f"Alerts: {friendly_error(e)}")
+                try:
+                    db.prune_cache()
+                except Exception as e:
+                    log.warning("Cache prune failed: %s", e)
             db.set_meta("last_sync" if full else "last_compute", int(time.time()))
             self._step("done")
         except Exception as e:
@@ -112,6 +121,28 @@ class Syncer:
             self.lock.release()
             if threading.current_thread() is not threading.main_thread():
                 db.close()
+
+    def _notify_releases(self):
+        from . import notify
+        if not notify.configured():
+            return
+        raw = db.get_meta("releases") or {}
+        rels = raw.get("items", []) if isinstance(raw, dict) else raw
+        seen = db.get_meta("notified_releases")
+        key_of = lambda r: f"{r.get('artist_key')}|{r.get('title')}|{r.get('date')}"
+        if seen is None:   # first sync after enabling: seed baseline so we don't spam old releases
+            db.set_meta("notified_releases", [key_of(r) for r in rels][-500:])
+            return
+        seen_set = set(seen)
+        fresh = [r for r in rels if key_of(r) not in seen_set]
+        if not fresh:
+            return
+        lines = [f"• {r.get('artist')} — {r.get('title')} ({r.get('date') or 'TBA'})" for r in fresh[:12]]
+        if len(fresh) > 12:
+            lines.append(f"…and {len(fresh) - 12} more")
+        notify.send(f"{len(fresh)} new release{'s' if len(fresh) != 1 else ''} from artists you love", lines,
+                    [{"artist": r.get("artist"), "title": r.get("title"), "date": r.get("date")} for r in fresh[:20]])
+        db.set_meta("notified_releases", (seen + [key_of(r) for r in fresh])[-500:])
 
     # ------------------------------------------------------------------ sources
     def sync_sources(self):
@@ -125,7 +156,7 @@ class Syncer:
         db.replace_library(rows)
         db.set_meta("plex_albums", albums)
         if getattr(plex, "songs", None) is not None:   # every track, to tell which liked songs you own
-            db.set_meta("plex_songs", plex.songs)
+            db.replace_plex_songs(plex.songs)
         self._step("Plex read", f"{len(rows):,} artists")
         try:
             db.set_meta("plex_sections", {d["key"]: {"title": d.get("title"), "type": d.get("type")} for d in plex.all_sections()})
@@ -160,11 +191,19 @@ class Syncer:
                 self._warn(f"{src}: {friendly_error(e)}")
         if config.LIDARR_URL and config.LIDARR_API_KEY and self.sources is None:
             try:
-                mb = Lidarr(config.LIDARR_URL, config.LIDARR_API_KEY).artist_mbids()
+                lid = Lidarr(config.LIDARR_URL, config.LIDARR_API_KEY)
+                mb = lid.artist_mbids()
                 db.set_meta("lidarr_keys", sorted(mb))
                 db.set_meta("lidarr_mbids", {k: v for k, v in mb.items() if v})
+                try:
+                    db.set_meta("lidarr_albums", lid.monitored_albums())
+                except Exception as e:
+                    log.warning("Lidarr albums: %s", e)
             except Exception as e:
                 self._warn(f"Lidarr: {friendly_error(e)}")
+        elif not (config.LIDARR_URL and config.LIDARR_API_KEY) and self.sources is None:
+            if db.get_meta("lidarr_albums"):
+                db.set_meta("lidarr_albums", [])
 
     SINGLE_RECHECK_DAYS = 14   # a single with no album yet is looked at again after this long
     SINGLE_ARTISTS_PER_SYNC = 300   # keeps one sync from running long; the rest carry over to the next

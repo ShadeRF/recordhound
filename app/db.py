@@ -15,7 +15,7 @@ _cache_lock = threading.Lock()
 
 # Cached reads that your own actions (hide, save, don't-learn) can't change: they hold what a sync wrote.
 # Anything not named here is dropped on such an action, so a new cached read is safe by default.
-SYNC_DATA = ("library", "library_map", "history", "recs", "recs_map", "meta")
+SYNC_DATA = ("library", "library_map", "history", "recs", "recs_map", "meta", "plex_songs")
 
 
 def bump(keep=(), only=()):
@@ -110,6 +110,10 @@ CREATE TABLE IF NOT EXISTS meta (
     k TEXT PRIMARY KEY,
     v TEXT
 );
+CREATE TABLE IF NOT EXISTS plex_songs (       -- every owned track key ("artist|song" or "album:...|song") -> Plex ratingKey
+    k TEXT PRIMARY KEY,
+    rk TEXT
+) WITHOUT ROWID;
 """
 
 
@@ -156,6 +160,10 @@ def commit():
 # ---------------------------------------------------------------- meta
 
 def get_meta(k, default=None):
+    if k == "plex_songs":
+        # an empty list that a sync saved ("you own none of these") isn't the same as "not synced yet"
+        s = plex_songs()
+        return s if s or _plex_songs_saved() else default
     def load():
         r = conn().execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
         return json.loads(r["v"]) if r else None
@@ -164,9 +172,57 @@ def get_meta(k, default=None):
 
 
 def set_meta(k, v):
+    if k == "plex_songs":
+        if v is None:   # back to "not synced yet", not "synced, and you own none of these"
+            c = conn()
+            c.execute("DELETE FROM plex_songs")
+            c.execute("DELETE FROM meta WHERE k IN ('plex_songs', 'plex_songs_saved')")
+            c.commit()
+            bump(only=("plex_songs", "meta:plex_songs", "meta:plex_songs_saved"))
+            return
+        replace_plex_songs(v)
+        return
     conn().execute("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)", (k, json.dumps(v)))
     conn().commit()
     bump(only=("meta:" + k,))   # nothing else cached is built from a meta value
+
+
+# ---------------------------------------------------------------- plex_songs
+
+def replace_plex_songs(songs):
+    c = conn()
+    c.execute("DELETE FROM plex_songs")
+    if songs:
+        c.executemany("INSERT OR REPLACE INTO plex_songs(k, rk) VALUES (?, ?)", songs.items())
+    c.execute("DELETE FROM meta WHERE k='plex_songs'")   # drop legacy JSON blob if present
+    c.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('plex_songs_saved', ?)", (json.dumps(int(time.time())),))
+    c.commit()
+    bump(only=("plex_songs", "meta:plex_songs", "meta:plex_songs_saved"))
+
+
+def _plex_songs_saved():
+    return get_meta("plex_songs_saved") is not None
+
+
+def plex_songs():
+    def load():
+        rows = conn().execute("SELECT k, rk FROM plex_songs").fetchall()
+        if rows:
+            return {r["k"]: r["rk"] for r in rows}
+        r = conn().execute("SELECT v FROM meta WHERE k='plex_songs'").fetchone()   # legacy pre-upgrade fallback
+        return json.loads(r["v"]) if r and r["v"] else {}
+    return cached("plex_songs", load)
+
+
+def prune_cache(max_age_days=90):
+    """Drop stale API cache entries and let SQLite refresh its query planner stats."""
+    cutoff = int(time.time()) - max_age_days * 86400
+    c = conn()
+    cur = c.execute("DELETE FROM cache WHERE at < ?", (cutoff,))
+    deleted = cur.rowcount
+    c.execute("PRAGMA optimize")
+    c.commit()
+    return deleted
 
 
 # ---------------------------------------------------------------- API cache

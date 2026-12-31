@@ -152,6 +152,14 @@ def build_profile(seeds, infos, idf):
         tgt = pos if s["w"] > 0 else neg
         for t, x in v.items():
             tgt[t] += abs(s["w"]) * x
+    from . import config
+    muted = {t.lower() for t in (getattr(config, "TASTE_MUTE", []) or [])}
+    boosted = {t.lower() for t in (getattr(config, "TASTE_BOOST", []) or [])}
+    for t in list(pos):
+        if t.lower() in muted:
+            del pos[t]
+        elif t.lower() in boosted:
+            pos[t] *= 1.8
     for d in (pos, neg):
         n = math.sqrt(sum(x * x for x in d.values())) or 1
         for t in d:

@@ -52,7 +52,7 @@ def test_rating_a_library_artist_goes_to_plex(monkeypatch):
     sent = []
 
     class FakePlexAPI:
-        def __init__(self, *a):
+        def __init__(self, *a, **k):   # Plex now also takes user= and pin=
             pass
 
         def rate(self, rk, rating):

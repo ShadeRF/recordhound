@@ -1027,7 +1027,7 @@ def test_settings_wording(page, site):
         settle(page)
         assert db.stats()["feedback"] == n
         assert [s.get_attribute("id") for s in page.locator(".setsec").all()] == \
-            ["set-connections", "set-history", "set-taste", "set-picks", "set-plex", "set-sync", "set-signin"]
+            ["set-connections", "set-history", "set-taste", "set-picks", "set-plex", "set-sync", "set-alerts", "set-signin"]
     finally:
         db.clear_feedback("someone")
 

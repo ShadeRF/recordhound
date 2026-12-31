@@ -363,12 +363,65 @@ def pooled(session):
     return session
 
 
+_PLEX_SWITCH_CACHE = {}   # (admin_token, user, pin) -> (switched_token, fetched_at)
+
+
 class Plex:
-    def __init__(self, url, token, libraries=None):
+    def __init__(self, url, token, libraries=None, user="", pin=""):
         self.url, self.libraries = url.rstrip("/"), libraries or []
+        self._admin_token = token
+        self.user = (user or "").strip()
         self.s = KeySession()   # the token isn't passed on if Plex (or something in front of it) redirects elsewhere
         self.s.headers.update({**UA, "Accept": "application/json", "X-Plex-Token": token,
                                "X-Plex-Client-Identifier": "recordhound", "X-Plex-Product": "Recordhound"})
+        if self.user:
+            self._switch_user(self.user, pin or "")
+
+    def _plextv_headers(self):
+        return {**UA, "Accept": "application/json", "X-Plex-Token": self._admin_token,
+                "X-Plex-Client-Identifier": "recordhound", "X-Plex-Product": "Recordhound"}
+
+    def home_users(self):
+        """Plex Home / managed users on this account. Returns [] if plex.tv isn't reachable."""
+        try:
+            r = requests.get("https://plex.tv/api/v2/home/users", headers=self._plextv_headers(), timeout=15)
+            if r.status_code == 401:
+                raise APIError("Plex rejected the token (401)")
+            r.raise_for_status()
+            users = r.json().get("users") or []
+            return [{"id": str(u["id"]), "title": u.get("title") or u.get("username") or "",
+                     "admin": bool(u.get("admin")), "protected": bool(u.get("protected"))} for u in users if u.get("id")]
+        except APIError:
+            raise
+        except Exception:
+            return []
+
+    def _switch_user(self, user, pin=""):
+        ck = (self._admin_token, user.lower(), pin)
+        hit = _PLEX_SWITCH_CACHE.get(ck)
+        if hit and time.time() - hit[1] < 3600:
+            self.s.headers["X-Plex-Token"] = hit[0]
+            return
+        uid = user
+        if not uid.isdigit():
+            users = self.home_users()
+            match = next((u for u in users if u["title"].lower() == user.lower()), None)
+            if not match:
+                raise APIError(f"Couldn't find Plex Home user '{user}'")
+            uid = match["id"]
+        params = {"pin": pin} if pin else {}
+        r = requests.post(f"https://plex.tv/api/v2/home/users/{uid}/switch", headers=self._plextv_headers(),
+                          params=params, timeout=15)
+        if r.status_code in (401, 403):
+            raise APIError("Plex rejected the Home user PIN or token")
+        if r.status_code == 404:
+            raise APIError(f"Couldn't find Plex Home user '{user}'")
+        r.raise_for_status()
+        tok = r.json().get("authToken")
+        if not tok:
+            raise APIError("Plex didn't return a token for that Home user")
+        _PLEX_SWITCH_CACHE[ck] = (tok, time.time())
+        self.s.headers["X-Plex-Token"] = tok
 
     def _get(self, path, **params):
         r = self.s.get(self.url + path, params=params, timeout=90)
@@ -643,8 +696,9 @@ def listenbrainz_top_artists(user, limit=1000, rng="all_time"):
 # return to, so the page asks before forwarding to an address this browser hasn't confirmed before.
 SPOTIFY_HELPER = "https://shaderf.github.io/recordhound-auth/"
 SPOTIFY_LOOPBACK = "http://127.0.0.1:8789/callback"   # the copy-and-paste way, from before the helper page
-SPOTIFY_SCOPES = "user-top-read user-library-read user-follow-read user-modify-playback-state user-read-playback-state"
+SPOTIFY_SCOPES = "user-top-read user-library-read user-follow-read user-modify-playback-state user-read-playback-state playlist-modify-private"
 PLAY_SCOPES = {"user-modify-playback-state", "user-read-playback-state"}   # Play on Spotify; added after the first release
+PLAYLIST_SCOPES = {"playlist-modify-private"}                              # Make Spotify discovery playlist
 
 
 class SpotifyNoDevice(APIError):
@@ -767,6 +821,50 @@ class Spotify:
 
     def can_play(self):
         return PLAY_SCOPES <= self.scopes
+
+    def can_playlist(self):
+        return PLAYLIST_SCOPES <= self.scopes
+
+    def artist_top_track_uris(self, artist_name, limit=2):
+        """Return up to `limit` Spotify track URIs for an artist (their most popular tracks)."""
+        d = self._get("/search", q=f'artist:"{artist_name}"', type="artist", limit=3)
+        arts = (d.get("artists") or {}).get("items") or []
+        want = artist_key(artist_name)
+        hit = next((a for a in arts if artist_key(a.get("name")) == want), arts[0] if arts else None)
+        if not hit:
+            return []
+        td = self._get(f"/artists/{hit['id']}/top-tracks")
+        return [t["uri"] for t in (td.get("tracks") or [])[:limit] if t.get("uri")]
+
+    def make_playlist(self, name, track_uris, playlist_id="", description="Built from your Recordhound picks"):
+        """Create or replace a private Spotify playlist with `track_uris` (max 100)."""
+        uris = list(dict.fromkeys(track_uris))[:100]
+        if not uris:
+            raise APIError("Couldn't find any tracks on Spotify for those picks")
+        pid, url = (playlist_id or "").strip(), ""
+        if pid:
+            r = self.s.put(f"https://api.spotify.com/v1/playlists/{pid}/tracks", json={"uris": uris}, timeout=30)
+            if r.status_code == 401:
+                raise SpotifyExpired("Spotify sign-in expired")
+            if r.status_code in (403, 404):
+                pid = ""   # playlist was deleted or inaccessible: create a new one
+            else:
+                r.raise_for_status()
+                url = f"https://open.spotify.com/playlist/{pid}"
+        if not pid:
+            r = self.s.post("https://api.spotify.com/v1/me/playlists",
+                            json={"name": name, "description": description, "public": False}, timeout=30)
+            if r.status_code == 401:
+                raise SpotifyExpired("Spotify sign-in expired")
+            if r.status_code == 403:
+                raise APIError("Reconnect Spotify in Settings to allow creating playlists")
+            r.raise_for_status()
+            pl = r.json()
+            pid = pl["id"]
+            url = (pl.get("external_urls") or {}).get("spotify") or f"https://open.spotify.com/playlist/{pid}"
+            r2 = self.s.put(f"https://api.spotify.com/v1/playlists/{pid}/tracks", json={"uris": uris}, timeout=30)
+            r2.raise_for_status()
+        return {"id": pid, "url": url, "tracks": len(uris)}
 
     def play(self, kind, spotify_id, on="computer"):
         """Start a song (or an album from the top) in your Spotify app: on a computer, or on a phone when you're using
@@ -1255,6 +1353,19 @@ class Lidarr:
     def artist_mbids(self):
         """{artist key: MusicBrainz id} for every artist in Lidarr."""
         return {artist_key(a.get("artistName")): a.get("foreignArtistId") for a in self._get("/artist")}
+
+    def monitored_albums(self):
+        """Monitored albums in Lidarr as [{"artist_key", "album_key", "title", "mbid"}]."""
+        out = []
+        for al in self._get("/album") or []:
+            if not al.get("monitored"):
+                continue
+            aname = (al.get("artist") or {}).get("artistName") or ""
+            title = al.get("title") or ""
+            if aname and title:
+                out.append({"artist_key": artist_key(aname), "album_key": album_key(title),
+                            "title": title, "mbid": al.get("foreignAlbumId")})
+        return out
 
     def add(self, name, mbid, quality_id, metadata_id, root, monitor="all", search=True):
         found = self._get("/artist/lookup", term=f"lidarr:{mbid}") if mbid else []

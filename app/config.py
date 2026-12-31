@@ -16,6 +16,8 @@ DATA_DIR = os.environ.get("DATA_DIR", "/data")
 FIELDS = {
     "PLEX_URL": (str, "", False),
     "PLEX_TOKEN": (str, "", True),
+    "PLEX_USER": (str, "", False),           # empty = server owner; or a Plex Home user's id or name
+    "PLEX_USER_PIN": (str, "", True),        # optional PIN for a protected Plex Home user
     "PLEX_LIBRARIES": (list, [], False),     # empty = every music library
     "LASTFM_API_KEY": (str, "", True),       # optional; needs Last.fm Pro from Dec 1 2026. Without one, artist data comes from MusicBrainz, ListenBrainz and Deezer
     "LASTFM_USERNAME": (str, "", False),     # optional: your scrobble history (needs the key)
@@ -42,11 +44,18 @@ FIELDS = {
     "MIN_FANS": (int, 200, False),           # skip artists with fewer Deezer fans (without one)
     "NOSEED_LIBRARIES": (list, [], False),
     "NOSEED_TAGS": (list, [], False),        # e.g. children's music, christmas
+    "TASTE_MUTE": (list, [], False),         # tags muted on the Your Taste page
+    "TASTE_BOOST": (list, [], False),        # tags boosted on the Your Taste page
     "AUTH_USERNAME": (str, "", False),
     "AUTH_PASSWORD_HASH": (str, "", True),
     "AUTH_SECRET": (str, "", True),
     "ALLOWED_HOSTS": (str, "", False),       # other names the app may be reached by while sign-in is off (comma-separated)
     "PLEX_PLAYLIST": (str, "Recordhound: Unplayed albums", False),
+    "SPOTIFY_PLAYLIST_ID": (str, "", False),      # Spotify discovery playlist updated in place
+    "WEBHOOK_TOKEN": (str, "", True),             # secret token for incoming Plex/Tautulli/Lidarr webhooks
+    "NOTIFY_URL": (str, "", True),                # Discord, ntfy, or generic JSON webhook URL for release alerts
+    "NOTIFY_PUSHOVER_TOKEN": (str, "", True),
+    "NOTIFY_PUSHOVER_USER": (str, "", True),
     "API_WORKERS": (int, 4, False),
     "CACHE_DAYS": (int, 30, False),
 }
@@ -122,9 +131,10 @@ def save(updates):
             saved[name] = v
         os.makedirs(DATA_DIR, exist_ok=True)
         tmp = _settings_path() + ".tmp"
-        with open(tmp, "w") as f:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # holds API keys and tokens
+        with os.fdopen(fd, "w") as f:
             json.dump(saved, f, indent=2)
-        os.chmod(tmp, 0o600)   # holds API keys and tokens
+        os.chmod(tmp, 0o600)
         os.replace(tmp, _settings_path())
         load()
         return changed
