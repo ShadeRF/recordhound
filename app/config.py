@@ -9,6 +9,7 @@ import os
 import sys
 import threading
 
+APP_NAME = "Recordhound"
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 
 # name: (type, default, secret)
@@ -44,6 +45,7 @@ FIELDS = {
     "AUTH_USERNAME": (str, "", False),
     "AUTH_PASSWORD_HASH": (str, "", True),
     "AUTH_SECRET": (str, "", True),
+    "ALLOWED_HOSTS": (str, "", False),       # other names the app may be reached by while sign-in is off (comma-separated)
     "PLEX_PLAYLIST": (str, "Recordhound: Unplayed albums", False),
     "API_WORKERS": (int, 4, False),
     "CACHE_DAYS": (int, 30, False),

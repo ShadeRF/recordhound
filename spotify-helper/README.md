@@ -15,7 +15,8 @@ https://shaderf.github.io/recordhound-auth/
 Nothing. The page runs entirely in your browser:
 
 - On the way to Spotify, it notes in your browser which Recordhound to send you back to. That note is deleted when you come back, or after an hour.
-- On the way back, it passes Spotify's one-time code to your Recordhound. The code is useless without a key that only your Recordhound holds.
+- The first time a Recordhound address is used in your browser, the page asks you to confirm it before going on. A link someone else made could name their own server instead of yours, so check that it's your Recordhound. Confirmed addresses are remembered in your browser so you aren't asked again.
+- On the way back, it passes Spotify's one-time code to that Recordhound, which swaps it for access to your account.
 - There is no server, no tracking and no analytics.
 
 If you'd rather not use this page, set **Redirect address** in Recordhound's Spotify settings to your own address instead.

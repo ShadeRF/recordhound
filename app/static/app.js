@@ -13,7 +13,7 @@ function toast(msg, action) {
 }
 const STALE = `${document.title} was updated, but the server is still running the old version. Restart the container (Compose Down, then Compose Up) to finish.`;
 async function api(path, opts = {}) {
-  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const r = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", "X-Hound": "1", ...(opts.headers || {}) } });
   const body = await r.json().catch(() => ({}));
   // A 404 for an endpoint the page knows about means new files were copied in but the server
   // process wasn't restarted, so the page is newer than the code that's running.
@@ -26,6 +26,8 @@ const fmtN = n => n == null ? "" : n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1
 const fmtDate = d => { try { return new Date(d + "T12:00").toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }); } catch { return d || ""; } };
 const initials = n => esc((n || "?").replace(/^the\s+/i, "").split(/\s+/).slice(0, 2).map(w => w[0]).join("").toUpperCase());
 const enc = s => encodeURIComponent(s ?? "").replace(/['()*!]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+// Only web addresses become links: never javascript: or anything else from outside data.
+const webUrl = u => typeof u === "string" && /^https?:\/\//i.test(u) ? u : "";
 const artURL = r => `/api/art/${enc(r.key)}?name=${enc(r.name)}`;
 const SRC = { lastfm: ["last.fm", "Last.fm"], listenbrainz: ["listenbrainz.org", "ListenBrainz"], spotify: ["spotify.com", "Spotify"], spotify_export: ["spotify.com", "Spotify history"], plex_comp: ["plex.tv", "Soundtracks & compilations in Plex"], youtube_music: ["music.youtube.com", "YouTube Music"] };
 
@@ -82,7 +84,7 @@ function card(r, opt = {}) {
   const tags = (r.tags || []).slice(0, 2);
   const why = opt.why === false ? "" : opt.role ? `<div class="lbl">${esc(opt.role)}</div>` : whyHTML(r);
   return `<div class="card sq${opt.dim ? " dim" : ""}" data-key="${esc(r.key)}" tabindex="0">
-    <div class="poster"><span class="ini">${initials(r.name)}</span><img loading="lazy" src="${artURL(r)}" alt="" onerror="this.remove()" style="position:absolute;inset:0"></div>
+    <div class="poster"><span class="ini">${initials(r.name)}</span><img loading="lazy" src="${artURL(r)}" alt="" data-fallback="remove" style="position:absolute;inset:0"></div>
     ${badge}
     ${opt.noHide || r.owned ? "" : `<button class="quick" title="Not interested" data-hide="${esc(r.key)}">${ICON.hide}</button>`}
     ${r.owned ? "" : `<button class="quick sv${SAVED.has(r.key) ? " on" : ""}" title="Save for later" data-sv="${esc(r.key)}">${ICON.heart}</button>`}
@@ -94,7 +96,7 @@ function card(r, opt = {}) {
 function albumCard(a, opt = {}) {
   const k = a.artist_key || "";
   return `<div class="card al" data-key="${esc(k)}" data-name="${esc(a.artist || "")}" tabindex="0">
-    <div class="poster">${a.cover ? `<img loading="lazy" src="${esc(a.cover)}" alt="${esc(a.title)}" onerror="this.replaceWith(Object.assign(document.createElement('span'),{textContent:this.alt}))">` : `<span>${esc(a.title)}</span>`}</div>
+    <div class="poster">${a.cover ? `<img loading="lazy" src="${esc(a.cover)}" alt="${esc(a.title)}" data-fallback="alt">` : `<span>${esc(a.title)}</span>`}</div>
     ${upcoming(a.date) ? `<span class="match taste">${esc(fmtDate(a.date))}</span>` : ""}
     <div class="t" title="${esc(a.title)}">${esc(a.title)}</div>
     <div class="s"><b>${esc(a.artist || "")}</b>${a.date && !opt.noYear ? " · " + esc(a.date.slice(0, 4)) : ""}${a.type === "ep" ? " · EP" : ""}</div>
@@ -357,7 +359,7 @@ function renderDrawer(r, loading) {
   const i = navList.indexOf(r.key), prev = i > 0 ? navList[i - 1] : null, next = i >= 0 && i < navList.length - 1 ? navList[i + 1] : null;
   const q = encodeURIComponent(r.name || "");
   const links = [
-    [r.url || `https://www.last.fm/music/${q}`, "last.fm", "Last.fm"],
+    [webUrl(r.url) || `https://www.last.fm/music/${q}`, "last.fm", "Last.fm"],
     [r.mbid ? `https://musicbrainz.org/artist/${r.mbid}` : `https://musicbrainz.org/search?type=artist&query=${q}`, "musicbrainz.org", "MusicBrainz"],
     [`https://open.spotify.com/search/${q}`, "spotify.com", "Spotify"],
     [`https://music.apple.com/us/search?term=${q}`, "music.apple.com", "Apple Music"],
@@ -367,7 +369,7 @@ function renderDrawer(r, loading) {
   const lidarrOn = lastStatus.lidarr && !r.owned;
   const b = r.because || [];
   const srcs = Object.entries(r.sources || {});
-  const plex = r.owned && r.plex_key && lastStatus.plex_machine ? `https://app.plex.tv/desktop/#!/server/${lastStatus.plex_machine}/details?key=${encodeURIComponent("/library/metadata/" + r.plex_key)}` : "";
+  const plex = r.owned && r.plex_key && lastStatus.plex_machine ? `https://app.plex.tv/desktop/#!/server/${encodeURIComponent(lastStatus.plex_machine)}/details?key=${encodeURIComponent("/library/metadata/" + r.plex_key)}` : "";
   $("drawer").innerHTML = `
     <div class="d-hero blur" ${r.picture ? `style="background-image:url(${esc(r.picture)})"` : ""}>
       <div class="d-top">
@@ -388,7 +390,7 @@ function renderDrawer(r, loading) {
       </div>
     </div>
     <div class="d-actions">
-      ${plex ? `<a class="btn primary" href="${plex}" target="_blank" rel="noopener"><img class="svc" src="${fav("plex.tv")}" alt="">Open in Plex</a>` : ""}
+      ${plex ? `<a class="btn primary" href="${esc(plex)}" target="_blank" rel="noopener"><img class="svc" src="${fav("plex.tv")}" alt="">Open in Plex</a>` : ""}
       ${lidarrOn && !r.in_lidarr ? `<button class="btn primary" data-lidarr>${ICON.plus}Add to Lidarr</button>` : ""}
       ${r.owned ? "" : `<button class="btn ${SAVED.has(r.key) ? "on" : ""}" id="dSave" data-save>${ICON.heart}${SAVED.has(r.key) ? "Saved" : "Save"}</button>`}
       <a class="btn" href="#/like/${encodeURIComponent(r.key)}/${q}" data-close-nav>${ICON.similar}More like this</a>
@@ -415,12 +417,12 @@ function renderDrawer(r, loading) {
       ${r.seed_count > b.length ? `<div class="more-seeds">+ ${r.seed_count - b.length} more of your artists point here too</div>` : ""}</div>` : ""}
     ${srcs.length ? `<div class="sec"><h4>Your listening</h4><div class="srcs">${srcs.map(([s, v]) => `<span><img src="${fav((SRC[s] || [s])[0])}" alt="">${esc((SRC[s] || [, s])[1])}${v.plays && s !== "spotify" ? ` · ${fmtN(v.plays)} plays` : ""}${v.rank ? ` · #${v.rank}` : ""}${v.saved ? " · followed" : ""}</span>`).join("")}</div></div>` : ""}
     ${(r.matches || []).length ? `<div class="sec"><h4>Matches your taste</h4><div class="chips">${r.matches.map(t => `<a href="#/picks" data-tagdrill="${esc(t)}">${esc(t)}</a>`).join("")}</div></div>` : ""}
-    ${r.bio ? `<div class="sec"><h4>About</h4><p class="bio">${esc(r.bio)}${r.bio_url ? ` <a href="${esc(r.bio_url)}" target="_blank" rel="noopener">Read more on Wikipedia</a>` : r.url ? ` <a href="${esc(r.url)}" target="_blank" rel="noopener">Read more on Last.fm</a>` : ""}</p></div>` : ""}
+    ${r.bio ? `<div class="sec"><h4>About</h4><p class="bio">${esc(r.bio)}${webUrl(r.bio_url) ? ` <a href="${esc(r.bio_url)}" target="_blank" rel="noopener">Read more on Wikipedia</a>` : webUrl(r.url) ? ` <a href="${esc(r.url)}" target="_blank" rel="noopener">Read more on Last.fm</a>` : ""}</p></div>` : ""}
     ${(r.albums || []).length ? `<div class="sec"><h4>Albums &amp; EPs</h4>${albumKindTabs(r)}<div class="albums">${r.albums.map((a, i) => `
       <button type="button" class="alb${a.owned ? " own" : ""}" data-alb="${i}" data-kind="${esc(albumKind(a))}" ${albumKind(a) === r.albKind ? "" : "hidden"} aria-expanded="false">${a.cover ? `<img loading="lazy" src="${esc(a.cover)}" alt="">` : `<div class="ph"></div>`}${a.owned ? `<span class="own-b">OWNED</span>` : ""}
         <b>${esc(a.title)}</b><small>${esc((a.date || "").slice(0, 4))}${a.type === "ep" ? " · EP" : ""}</small></button>`).join("")}</div>
       <div class="albbox" id="albBox" hidden></div></div>` : ""}
-    ${(r.similar || []).length ? `<div class="sec"><h4>Similar artists</h4><div class="simrow">${r.similar.map(s => `<a data-open="${esc(s.key)}" data-name="${esc(s.name)}" class="${s.owned ? "own" : ""}" title="${s.owned ? "In your library" : ""}"><img loading="lazy" src="${artURL(s)}" alt="" onerror="this.style.visibility='hidden'">${esc(s.name)}</a>`).join("")}</div></div>` : ""}
+    ${(r.similar || []).length ? `<div class="sec"><h4>Similar artists</h4><div class="simrow">${r.similar.map(s => `<a data-open="${esc(s.key)}" data-name="${esc(s.name)}" class="${s.owned ? "own" : ""}" title="${s.owned ? "In your library" : ""}"><img loading="lazy" src="${artURL(s)}" alt="" data-fallback="hide">${esc(s.name)}</a>`).join("")}</div></div>` : ""}
     ${r.owned ? `<div class="sec noseed-sec"><label class="inline"><input type="checkbox" data-noseed ${r.noseed ? "checked" : ""}> Don't learn from this artist</label>
       <div class="help" style="color:var(--dim);font-size:12px;margin:4px 0 0 24px">Keep them in your library, but stop them from shaping your picks. Good for kids' music or someone else's albums.</div></div>` : ""}
     <div style="height:30px"></div>`;
@@ -456,12 +458,12 @@ function showAlbum(i) {
   if (again) { box.hidden = true; return; }   // a second click on the same album closes it
   const btn = document.querySelector(`#drawer button[data-alb="${i}"]`); btn.classList.add("sel"); btn.setAttribute("aria-expanded", "true");
   const q = encodeURIComponent(`${r.name} ${a.title}`);
-  const plex = a.plex_rk && lastStatus.plex_machine ? `https://app.plex.tv/desktop/#!/server/${lastStatus.plex_machine}/details?key=${encodeURIComponent("/library/metadata/" + a.plex_rk)}` : "";
+  const plex = a.plex_rk && lastStatus.plex_machine ? `https://app.plex.tv/desktop/#!/server/${encodeURIComponent(lastStatus.plex_machine)}/details?key=${encodeURIComponent("/library/metadata/" + a.plex_rk)}` : "";
   box.dataset.i = i; box.hidden = false;
   box.innerHTML = `${a.cover ? `<img src="${esc(a.cover)}" alt="">` : `<div class="ph"></div>`}
     <div class="albinfo"><b>${esc(a.title)}</b><small>${esc([(a.date || "").slice(0, 4), a.type === "ep" ? "EP" : "Album", a.owned ? "in your library" : ""].filter(Boolean).join(" · "))}</small>
       <div class="albacts">
-        ${plex ? `<a class="btn primary" href="${plex}" target="_blank" rel="noopener"><img class="svc" src="${fav("plex.tv")}" alt="">Open in Plex</a>` : ""}
+        ${plex ? `<a class="btn primary" href="${esc(plex)}" target="_blank" rel="noopener"><img class="svc" src="${fav("plex.tv")}" alt="">Open in Plex</a>` : ""}
         ${lastStatus.lidarr && !a.owned ? `<button class="btn primary" data-alb-lidarr>${ICON.plus}Add album to Lidarr</button>` : ""}
         ${lastStatus.spotify_play ? `<button class="btn lk-sp" data-alb-spotify>${ICON.play}Play album on Spotify</button>`
           : `<a class="btn" href="https://open.spotify.com/search/${q}" target="_blank" rel="noopener" data-alb-open-spotify><img class="svc" src="${fav("spotify.com")}" alt="">Open in Spotify</a>`}
@@ -987,12 +989,12 @@ function renderRate() {
   const next = rateQ.slice(1, 5).map(x => `<div class="rq sq" style="background-image:url('${artURL(x)}')"></div>`).join("");
   $("rateBody").innerHTML = rateShell(`
     <div class="rate-card">
-      <div class="rate-poster sq"><span>${initials(r.name)}</span><img src="${artURL(r)}" alt="" onerror="this.remove()"></div>
+      <div class="rate-poster sq"><span>${initials(r.name)}</span><img src="${artURL(r)}" alt="" data-fallback="remove"></div>
       <div class="rate-info">
         <h2>${esc(r.name)}</h2>
         <div class="meta">${esc(rateMeta(r))}</div>
         ${(r.tags || []).length ? `<div class="meta">${esc(r.tags.slice(0, 6).join(", "))}</div>` : ""}
-        ${(r.covers || []).length ? `<div class="rate-covers">${r.covers.map(c => `<img src="${esc(c.cover)}" alt="" title="${esc(c.title || "")}" loading="lazy" onerror="this.remove()">`).join("")}</div>` : ""}
+        ${(r.covers || []).length ? `<div class="rate-covers">${r.covers.map(c => `<img src="${esc(c.cover)}" alt="" title="${esc(c.title || "")}" loading="lazy" data-fallback="remove">`).join("")}</div>` : ""}
         <div class="rate-stars">${starsWidget(0, 'id="rateStars"')}</div>
         <div class="rate-actions">
           ${rateMode === "library" ? `<button class="btn" data-ra="skip">Skip <kbd>S</kbd></button>`
@@ -1061,7 +1063,7 @@ function renderHistory() {
   const q = $("histQ").value.trim().toLowerCase();
   const list = histItems.filter(x => x.action === histTab && (!q || (x.name || "").toLowerCase().includes(q)));
   $("hiddenGrid").innerHTML = list.length ? list.map(x => `<div class="hcard" data-key="${esc(x.key)}">
-      <div class="poster" style="aspect-ratio:1;border-radius:50%;overflow:hidden;padding:0"><img loading="lazy" src="${artURL(x)}" alt="" onerror="this.remove()" style="width:100%;height:100%;object-fit:cover"></div>
+      <div class="poster" style="aspect-ratio:1;border-radius:50%;overflow:hidden;padding:0"><img loading="lazy" src="${artURL(x)}" alt="" data-fallback="remove" style="width:100%;height:100%;object-fit:cover"></div>
       <div class="t">${esc(x.name)}</div><div class="s">${new Date(x.at * 1000).toLocaleDateString()}${x.rating ? ` · <span class="gold">${starText(x.rating)}</span>` : ""}</div>
       <button class="btn sm" data-undo="${esc(x.key)}">${histTab === "added" ? "Forget" : "Undo"}</button></div>`).join("") : `<div class="empty">Nothing here yet.</div>`;
 }
@@ -1366,13 +1368,19 @@ function renderSettings() {
     </div>`)],
     ["signin", "Sign-in", setSection("signin", "Sign-in", `<div class="scard">
       ${lastStatus.auth ? `<p class="sub">Sign-in is on for <b>${esc(lastStatus.user)}</b>.</p>
-        <div class="filerow"><button class="btn" id="authChange">Change password</button><button class="btn warn" id="authOff">Turn off sign-in</button><button class="btn" id="logout">Sign out</button></div>`
+        <div class="filerow"><button class="btn" id="authChange">Change password</button><button class="btn warn" id="authOff">Turn off sign-in</button><button class="btn" id="logout">Sign out</button></div>
+        <div class="field"><label>Current password</label><input type="password" id="authCur" autocomplete="current-password">
+          <div class="help">Needed to change the password or turn sign-in off.</div></div>`
         : `<p class="sub">Off. Anyone who can reach this page can use it, including Settings. Turn it on if Recordhound is reachable beyond your own devices.</p>`}
       <div id="authForm" class="authform" ${lastStatus.auth ? "hidden" : ""}>
         <div class="field"><label>Username</label><input type="text" id="authUser" value="${esc(lastStatus.user || "")}" autocomplete="username"></div>
         <div class="field"><label>Password</label><input type="password" id="authPass" autocomplete="new-password" placeholder="at least 8 characters"></div>
         <div class="field"><label></label><div><button class="btn primary" id="authSave">${lastStatus.auth ? "Save password" : "Turn on sign-in"}</button></div></div>
       </div>
+      ${lastStatus.auth ? "" : `<div class="field"><label>Other addresses ${srcTag("ALLOWED_HOSTS")}</label>${input("ALLOWED_HOSTS", "text", "music.example.com")}
+        <div class="help">While sign-in is off, Recordhound only answers at its IP address and at local names like <i>tower</i> or <i>nas.local</i>,
+          so a website you visit can't take it over. If you reach it by another name (a reverse proxy, for example) and only you can, list that name here, separated by commas.
+          If that name can be reached from the internet, turn on sign-in instead.</div></div>`}
     </div>`)],
   ];
   $("settingsBody").innerHTML = `
@@ -1410,7 +1418,7 @@ $("settingsBody").addEventListener("change", async e => {
   if (e.target.id === "spFile" && e.target.files[0]) {
     toast("Reading your Spotify history…");
     try {
-      const r = await fetch("/api/import/spotify-export", { method: "POST", body: e.target.files[0] });
+      const r = await fetch("/api/import/spotify-export", { method: "POST", body: e.target.files[0], headers: { "X-Hound": "1" } });
       const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.statusText || "The upload failed");
       toast(`Imported ${d.plays.toLocaleString()} plays across ${d.artists.toLocaleString()} artists. Picks update in a moment.`); loadSettings();
     } catch (err) { toast(err.message); }
@@ -1419,7 +1427,7 @@ $("settingsBody").addEventListener("change", async e => {
   if (e.target.id === "ytFile" && e.target.files[0]) {
     toast("Reading your YouTube Music history…");
     try {
-      const r = await fetch("/api/import/youtube-music", { method: "POST", body: e.target.files[0] });
+      const r = await fetch("/api/import/youtube-music", { method: "POST", body: e.target.files[0], headers: { "X-Hound": "1" } });
       const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.statusText || "The upload failed");
       openCards.add("youtube");
       toast(`Imported ${d.plays.toLocaleString()} plays across ${d.artists.toLocaleString()} artists. Picks update in a moment.`); loadSettings();
@@ -1478,10 +1486,10 @@ $("settingsBody").addEventListener("click", async e => {
   if (id === "spDisconnect") { try { await api("/api/spotify/disconnect", { method: "POST" }); loadSettings(); toast("Spotify disconnected"); } catch (err) { toast(err.message); } return; }
   if (id === "setSync") { try { await api("/api/sync", { method: "POST" }); wasRunning = userSync = true; poll(); toast("Sync started"); } catch (err) { toast(err.message); } return; }
   if (id === "authChange") { $("authForm").hidden = false; $("authPass").focus(); return; }
-  if (id === "authSave") { try { await api("/api/auth", { method: "POST", body: JSON.stringify({ username: $("authUser").value, password: $("authPass").value }) }); lastStatus.auth = true; lastStatus.user = $("authUser").value.trim(); renderSettings(); toast("Sign-in is on"); } catch (err) { toast(err.message); } return; }
+  if (id === "authSave") { try { await api("/api/auth", { method: "POST", body: JSON.stringify({ username: $("authUser").value, password: $("authPass").value, current_password: $("authCur")?.value || "" }) }); lastStatus.auth = true; lastStatus.user = $("authUser").value.trim(); renderSettings(); toast("Sign-in is on"); } catch (err) { toast(err.message); } return; }
   if (id === "authOff") {
     if (!e.target.classList.contains("armed")) { e.target.classList.add("armed"); e.target.textContent = "Click again to confirm"; return; }
-    try { await api("/api/auth", { method: "POST", body: JSON.stringify({ enabled: false }) }); lastStatus.auth = false; renderSettings(); toast("Sign-in is off"); } catch (err) { toast(err.message); }
+    try { await api("/api/auth", { method: "POST", body: JSON.stringify({ enabled: false, current_password: $("authCur")?.value || "" }) }); lastStatus.auth = false; renderSettings(); toast("Sign-in is off"); } catch (err) { toast(err.message); }
     return;
   }
   if (id === "logout") { try { await api("/api/logout", { method: "POST" }); } catch (err) { toast(err.message); return; } location.href = "/login"; return; }
@@ -1839,3 +1847,12 @@ document.addEventListener("click", e => {
   const b = e.target.closest && e.target.closest(".scroll-btn"); if (!b) return;
   const sc = b.parentElement.querySelector(".hscroll"); sc.scrollBy({ left: (b.classList.contains("l") ? -1 : 1) * sc.clientWidth * 0.85, behavior: "smooth" });
 });
+
+// Images that fail to load (error events don't bubble, so listen on the way down). Inline onerror="" isn't
+// allowed by the page's security policy.
+document.addEventListener("error", e => {
+  const el = e.target, how = el.dataset?.fallback;
+  if (how === "remove") el.remove();
+  else if (how === "hide") el.style.visibility = "hidden";
+  else if (how === "alt") el.replaceWith(Object.assign(document.createElement("span"), { textContent: el.alt }));
+}, true);

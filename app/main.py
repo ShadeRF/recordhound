@@ -1,3 +1,5 @@
+import asyncio
+import hmac
 import json
 import logging
 import os
@@ -17,10 +19,11 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from . import __version__, auth, security, config, db, engine
-from .clients import (UA, APIError, Deezer, LastFM, LASTFM_PRO_NOTE, Lidarr, OpenArtists, Plex, Spotify, SpotifyNoDevice, album_key, owned_track, special_release, guest_spot, artist_key, artist_source, credit_keys, original_date, release_kind, song_key, song_keys, tracks_owned as _tracks_owned, owns_every_track as _owns_every_track,
+from .clients import (UA, APIError, Deezer, LastFM, LASTFM_PRO_NOTE, Lidarr, OpenArtists, Plex, Spotify, SpotifyNoDevice, SpotifyExpired, album_key, owned_track, special_release, guest_spot, artist_key, artist_source, credit_keys, original_date, release_kind, song_key, song_keys, tracks_owned as _tracks_owned, owns_every_track as _owns_every_track,
                       listenbrainz_top_artists, parse_spotify_export, parse_youtube_music, spotify_auth_url, spotify_exchange, spotify_pasted, spotify_redirect,
                       SPOTIFY_HELPER, SPOTIFY_LOOPBACK)
 from .sync import Syncer, friendly_error
@@ -92,10 +95,13 @@ def schedule_rescore(delay=45):
     global _rescore_timer
 
     def fire():
-        if syncer.state["running"]:
-            schedule_rescore(30)
-        elif config.configured() and db.library():
-            syncer.start(full=False)
+        try:
+            if syncer.state["running"]:
+                schedule_rescore(30)
+            elif config.configured() and db.library() and not syncer.start(full=False):
+                schedule_rescore(30)   # a sync had just started: try again after it
+        finally:
+            db.close()   # each timer runs on its own thread, with its own database connection
     with _rescore_lock:
         if _rescore_timer:
             _rescore_timer.cancel()
@@ -333,7 +339,7 @@ def your_library(offset: int = 0, limit: int = 120, q: str = ""):
     return _fast({"total": len(rows), "all": len(_unplayed()), "items": rows[offset:offset + limit], "playlist": config.PLEX_PLAYLIST})
 
 
-_album_thumbs = {"gen": None, "map": {}}
+_album_thumbs = {"state": (None, {})}   # (the album list it was built from, rk → thumb), swapped in one step
 
 
 @app.get("/api/cover/{rk}")
@@ -342,9 +348,11 @@ def cover(rk: str):
     if not rk.isdigit():
         raise HTTPException(404, "no cover")
     albums = db.get_meta("plex_albums", [])
-    if _album_thumbs["gen"] is not albums:
-        _album_thumbs.update(gen=albums, map={str(a.get("rk")): a.get("thumb") for a in albums})
-    path = _album_thumbs["map"].get(rk)
+    gen, thumbs = _album_thumbs["state"]
+    if gen is not albums:
+        thumbs = {str(a.get("rk")): a.get("thumb") for a in albums}
+        _album_thumbs["state"] = (albums, thumbs)
+    path = thumbs.get(rk)
     if not path or not config.PLEX_URL or not config.PLEX_TOKEN:
         raise HTTPException(404, "no cover")
     try:
@@ -508,12 +516,16 @@ def _gap_groups():
     """Albums you're missing, by artist, as your settings want them: studio albums, plus EPs and remix, instrumental,
     live or acoustic releases if you've asked for those. Older syncs only kept studio albums, which still works."""
     out, lib, songs = [], db.library_map(), db.get_meta("plex_songs")
-    for g in (db.get_meta("gaps") or {}).get("groups", []):
+    groups = (db.get_meta("gaps") or {}).get("groups", [])
+    # every album's track list in one read, not two queries per album
+    tracks = db.cache_get_many({f"dzalb:{a['id']}" for g in groups for a in g["albums"] if a.get("id")}, 30)
+    tl = lambda a: tracks.get(f"dzalb:{a['id']}")   # noqa: E731
+    for g in groups:
         owned = (lib.get(g["key"]) or {}).get("albums", [])   # checked here too, so older syncs get the newer rules
         special = lambda a: a.get("special") or special_release(a.get("title"), owned)   # noqa: E731
         keep = [a for a in g["albums"] if (a.get("type") != "ep" or config.GAPS_EPS) and (not special(a) or config.GAPS_SPECIAL)
-                and not (a.get("id") and guest_spot(db.cache_get(f"dzalb:{a['id']}", 30), g["name"]))]   # only a guest on it
-        have = [a for a in keep if a.get("id") and _owns_every_track(db.cache_get(f"dzalb:{a['id']}", 30), g["name"], a["title"], songs)]
+                and not (a.get("id") and guest_spot(tl(a), g["name"]))]   # only a guest on it
+        have = [a for a in keep if a.get("id") and _owns_every_track(tl(a), g["name"], a["title"], songs)]
         keep = [a for a in keep if a not in have]   # every track turned up in Plex: not missing after all
         if keep:
             out.append({**g, "albums": keep[:12], "owned": g["owned"] + len(have), "total": g["owned"] + len(have) + len(keep)})
@@ -693,6 +705,21 @@ def _deezer(key, name, max_age=14):
     return hit
 
 
+_liked_index = {"state": (None, frozenset())}   # (the liked list it was built from, its artist|song keys)
+
+
+def _liked_keys():
+    """artist|song keys of your Spotify Liked Songs. Built once per liked list, not on every track list: an artist
+    page checks up to 60 albums in the background."""
+    rows = db.get_meta("spotify_liked")
+    ref, keys = _liked_index["state"]
+    if ref is not rows:
+        keys = frozenset(f"{ak}|{sk}" for t in rows or [] for sk in song_keys(t.get("title"))
+                         for credit in t.get("artists") or [] for ak in credit_keys(credit))
+        _liked_index["state"] = (rows, keys)
+    return keys
+
+
 @app.get("/api/album/{album_id}/tracks")
 def album_tracks(album_id: int, name: str = "", album: str = ""):
     """A Deezer album's tracks, each marked if you own it in Plex or liked it on Spotify."""
@@ -705,8 +732,7 @@ def album_tracks(album_id: int, name: str = "", album: str = ""):
         db.cache_put(f"dzalb:{album_id}", tracks)
         db.commit()
     songs = db.get_meta("plex_songs")
-    liked = {f"{ak}|{sk}" for t in db.get_meta("spotify_liked") or [] for sk in song_keys(t.get("title"))
-             for credit in t.get("artists") or [] for ak in credit_keys(credit)}
+    liked = _liked_keys()
     out = []
     for t, have in zip(tracks, _tracks_owned(tracks, name, album, songs)):
         keys = {f"{ak}|{sk}" for sk in song_keys(t.get("title")) for ak in credit_keys(name) | credit_keys(t.get("artist") or "")}
@@ -742,12 +768,19 @@ def _release_groups(key, mbid):
     return hit or []
 
 
+def _name_for(key, name):
+    """The spelling to look an artist up by. A name passed in the address only counts when it is that artist
+    (the app's own links always are): otherwise any web page could make Recordhound save someone else's photo,
+    tags and similar artists under this artist for a month."""
+    return name if name and artist_key(name) == key else ""
+
+
 @app.get("/api/art/{key}")
 def art(key: str, name: str = ""):
     """Artist photo from Deezer, looked up once and cached."""
     hit = db.cache_get("dzart:" + key, 60)
     if hit is None:
-        nm = name or (db.recs_map().get(key) or db.library_map().get(key) or {}).get("name") or key
+        nm = _name_for(key, name) or (db.recs_map().get(key) or db.library_map().get(key) or {}).get("name") or key
         try:
             a = _dz.find_artist(nm)
         except Exception:
@@ -766,7 +799,7 @@ def artist(key: str, name: str = ""):
     rec = db.recs_map().get(key)
     lib = db.library_map().get(key)
     hist = db.history().get(key)
-    nm = name or (rec or lib or hist or {}).get("name") or key
+    nm = _name_for(key, name) or (rec or lib or hist or {}).get("name") or key
     ad, p = _artist_data()
     info = db.cache_get(p + key, config.CACHE_DAYS)
     # Looked up before 0.14.6 under a name spelled differently ("$lave" for "LAVE"): it may be a namesake; look again once
@@ -1129,6 +1162,16 @@ def _spotify_client():
     return sp
 
 
+def _with_spotify(act):
+    """act(client). When Spotify has ended the saved access token early, get a fresh one and try once more,
+    instead of failing until the 50 minutes are up."""
+    try:
+        return act(_spotify_client())
+    except SpotifyExpired:
+        _sp["client"] = None
+        return act(_spotify_client())
+
+
 class SpotifyPlay(BaseModel):
     kind: str
     id: str
@@ -1143,10 +1186,9 @@ def spotify_play(body: SpotifyPlay):
     if not config.SPOTIFY_REFRESH_TOKEN:
         return {"ok": False, "reason": "not_connected"}
     try:
-        sp = _spotify_client()
-        if not sp.can_play():
+        if not _spotify_client().can_play():
             return {"ok": False, "reason": "reconnect"}
-        return {"ok": True, "device": sp.play(body.kind, body.id, body.on)}
+        return {"ok": True, "device": _with_spotify(lambda sp: sp.play(body.kind, body.id, body.on))}
     except SpotifyNoDevice:
         return {"ok": False, "reason": "no_device"}
     except Exception as e:
@@ -1170,17 +1212,16 @@ def spotify_play_match(body: SpotifyFind):
         return {"ok": False, "reason": "not_connected"}
     key = f"spfind:{body.kind}:" + (body.isrc or f"{artist_key(body.artist)}|{song_key(body.title) if body.kind == 'track' else album_key(body.title)}")
     try:
-        sp = _spotify_client()
-        if not sp.can_play():
+        if not _spotify_client().can_play():
             return {"ok": False, "reason": "reconnect"}
         hit = db.cache_get(key, 60)
         if hit is None or (not hit.get("id") and db.cache_get(key, 7) is None):   # misses are tried again after a week
-            hit = {"id": sp.find(body.kind, body.title, body.artist, body.isrc)}
+            hit = {"id": _with_spotify(lambda sp: sp.find(body.kind, body.title, body.artist, body.isrc))}
             db.cache_put(key, hit)
             db.commit()
         if not hit["id"]:
             return {"ok": False, "reason": "not_found"}
-        return {"ok": True, "device": sp.play(body.kind, hit["id"], body.on)}
+        return {"ok": True, "device": _with_spotify(lambda sp: sp.play(body.kind, hit["id"], body.on))}
     except SpotifyNoDevice:   # the page opens the app on it instead
         return {"ok": False, "reason": "no_device", "id": hit["id"]}
     except Exception as e:
@@ -1297,11 +1338,17 @@ def spotify_disconnect():
     return {"ok": True}
 
 
+# History uploads: an export is tens of megabytes; this leaves plenty of room without letting one upload use up
+# the container's memory.
+UPLOAD_LIMIT = 200 * 1024 * 1024
+
+
 @app.post("/api/import/spotify-export")
 async def spotify_export(request: Request):
-    data = await security.read_upload(request, 500 * 1024 * 1024)
+    data = await security.read_upload(request, UPLOAD_LIMIT, "That file is too big for a Spotify history download. "
+                                      "Upload the .zip Spotify emailed you.")
     try:
-        rows = parse_spotify_export(data)
+        rows = await asyncio.to_thread(parse_spotify_export, data)   # unpacking takes a while: keep the app answering
     except APIError as e:
         raise HTTPException(400, str(e))
     except Exception:
@@ -1315,9 +1362,9 @@ async def spotify_export(request: Request):
 
 @app.post("/api/import/youtube-music")
 async def youtube_music_import(request: Request):
-    data = await security.read_upload(request, 500 * 1024 * 1024, "That file is too big. In Google Takeout, choose only YouTube history.")
+    data = await security.read_upload(request, UPLOAD_LIMIT, "That file is too big. In Google Takeout, choose only YouTube history.")
     try:
-        rows = parse_youtube_music(data)
+        rows = await asyncio.to_thread(parse_youtube_music, data)
     except APIError as e:
         raise HTTPException(400, str(e))
     except Exception:
@@ -1432,7 +1479,7 @@ def test_service(service: str, values: dict):
         if service == "lidarr":
             if not v["LIDARR_URL"] or not v["LIDARR_API_KEY"]:
                 raise APIError("Enter the Lidarr URL and API key")
-            r = requests.get(v["LIDARR_URL"] + "/api/v1/system/status", headers={**UA, "X-Api-Key": v["LIDARR_API_KEY"]}, timeout=10)
+            r = security.KeySession().get(v["LIDARR_URL"] + "/api/v1/system/status", headers={**UA, "X-Api-Key": v["LIDARR_API_KEY"]}, timeout=10)
             if r.status_code in (401, 403):
                 raise APIError("Lidarr rejected the API key")
             r.raise_for_status()
@@ -1483,15 +1530,16 @@ class LoginBody(BaseModel):
 
 
 @app.post("/api/login")
-def login(body: LoginBody, request: Request, response: Response):
+async def login(body: LoginBody, request: Request, response: Response):
     if not auth.enabled():
         return {"ok": True}
     ip = security.client_ip(request)
-    if security.login_blocked(ip):
+    if not security.login_attempt(ip):   # counted before checking, so many at once can't all get a try
         raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
-    if body.username != config.AUTH_USERNAME or not auth.check_password(body.password, config.AUTH_PASSWORD_HASH):
-        security.login_failed(ip)
-        time.sleep(1)
+    # the password is always checked, even for a wrong username, so the time taken doesn't reveal the username
+    right = await run_in_threadpool(auth.check_password, body.password, config.AUTH_PASSWORD_HASH)
+    if not (right and hmac.compare_digest(body.username.encode(), config.AUTH_USERNAME.encode())):
+        await asyncio.sleep(1)   # slows guessing without holding up the rest of the app
         raise HTTPException(401, "Wrong username or password")
     security.login_ok(ip)
     auth.set_cookie(response, request, body.username)
@@ -1499,7 +1547,8 @@ def login(body: LoginBody, request: Request, response: Response):
 
 
 @app.post("/api/logout")
-def logout(response: Response):
+def logout(request: Request, response: Response):
+    auth.sign_out(request.cookies.get(auth.COOKIE, ""))   # a copy of the cookie stops working too
     response.delete_cookie(auth.COOKIE)
     return {"ok": True}
 
@@ -1507,11 +1556,16 @@ def logout(response: Response):
 class AuthBody(BaseModel):
     username: str = ""
     password: str = ""
+    current_password: str = ""
     enabled: bool = True
 
 
 @app.post("/api/auth")
 def set_auth(body: AuthBody, request: Request, response: Response):
+    """Turn sign-in on (with a new username/password), change it, or turn it off. Once it's on, any change needs the
+    current password, so someone using a signed-in browser (or a page acting through it) can't take the app over."""
+    if auth.enabled() and not auth.check_password(body.current_password, config.AUTH_PASSWORD_HASH):
+        raise HTTPException(403, "Enter your current password to change sign-in")
     if not body.enabled:
         config.save({"AUTH_USERNAME": "", "AUTH_PASSWORD_HASH": ""})
         return {"ok": True, "auth": False}

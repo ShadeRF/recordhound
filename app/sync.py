@@ -10,7 +10,7 @@ from datetime import date, timedelta
 import requests
 
 from . import config, db, engine
-from .clients import (APIError, Deezer, LastFM, Lidarr, OpenArtists, Plex, Spotify, album_key, artist_key, artist_source, forget_lastfm_check, guest_spot, original_date, owned_track, owns_every_track, same_song, special_release,
+from .clients import (_LIVE_RELEASE, APIError, Deezer, LastFM, Lidarr, OpenArtists, Plex, Spotify, album_key, artist_key, artist_source, forget_lastfm_check, guest_spot, original_date, owned_track, owns_every_track, same_song, special_release,
                       listenbrainz_top_artists)
 
 log = logging.getLogger("recordhound")
@@ -83,6 +83,10 @@ class Syncer:
     def run(self, full=True):
         if not self.lock.acquire(blocking=False):
             return
+        self._run_locked(full)
+
+    def _run_locked(self, full=True):
+        """The sync itself. The caller holds self.lock; it's released here when the sync ends."""
         self.state.update(running=True, error=None, warnings=[])
         try:
             if full:
@@ -209,7 +213,7 @@ class Syncer:
             db.cache_put("dz:" + key, hit)
             db.commit()
         albums = [a for a in hit.get("albums") or [] if a.get("type") in ("album", "ep")]
-        live = lambda a: "live" in (a.get("title") or "").lower()
+        live = lambda a: bool(_LIVE_RELEASE.search(a.get("title") or ""))   # "Alive" or "Oliver" isn't a live album
         return sorted(albums, key=lambda a: (live(a), a.get("type") != "album", a.get("date") or "9999"))
 
     def _album_with(self, dz, albums, title):
@@ -523,9 +527,16 @@ Syncer._mb_releases = _mb_releases
 
 
 def _start(self, full=True):
-    if self.state["running"]:
+    """Start a sync in the background. False when one is already running. The lock is taken here, before the
+    thread starts, so "started" is never reported for a sync that then finds the lock taken and quietly exits
+    (which once let a re-score starting in the same minute make the nightly sync skip its day)."""
+    if not self.lock.acquire(blocking=False):
         return False
-    threading.Thread(target=self.run, kwargs={"full": full}, daemon=True).start()
+    try:
+        threading.Thread(target=self._run_locked, kwargs={"full": full}, daemon=True).start()
+    except Exception:
+        self.lock.release()
+        raise
     return True
 
 

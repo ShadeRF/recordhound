@@ -15,8 +15,10 @@ import urllib.parse
 import zipfile
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from . import __version__
+from .security import KeySession
 
 log = logging.getLogger("recordhound")
 UA = {"User-Agent": f"Recordhound/{__version__} (self-hosted music recommendations; https://github.com/ShadeRF/recordhound)"}
@@ -152,7 +154,7 @@ def _exact_key(title):
     return re.sub(r"[^a-z0-9]+", "", s)
 
 
-_BY_ARTIST = {"ref": None, "n": 0, "by": {}, "seen": {}}
+_BY_ARTIST = {"state": (None, 0, {}, {})}   # (songs it was built from, their count, titles by artist, memo)
 
 
 def _typo(a, b, difflib):
@@ -186,22 +188,23 @@ def _near_song(artist_keys, keys, songs):
     "Big Yello Taxi" / "Big Yellow Taxi", "Bite My Tounge" / "Tongue", "Reelin'" / "Reeling". Letters replaced by
     others don't count, since that's how different words differ: "Run the World" isn't "Rule the World"."""
     import difflib
-    idx = _BY_ARTIST
-    if idx["ref"] is not songs or idx["n"] != len(songs):
+    ref, n, by, seen = _BY_ARTIST["state"]   # one read: requests and the sync use this at the same time
+    if ref is not songs or n != len(songs):
         by = {}
         for k in songs:
             if not k.startswith("album:"):
                 a, _, s = k.partition("|")
                 by.setdefault(a, []).append(s)
-        idx.update(ref=songs, n=len(songs), by=by, seen={})
+        seen = {}
+        _BY_ARTIST["state"] = (songs, len(songs), by, seen)   # replaced in one step, never half-updated
     for sk in keys:
         if len(sk) < 8:
             continue
         for a in artist_keys:
             memo = (a, sk)
-            if memo not in idx["seen"]:
-                idx["seen"][memo] = any(_typo(sk, s, difflib) for s in idx["by"].get(a, ()))
-            if idx["seen"][memo]:
+            if memo not in seen:
+                seen[memo] = any(_typo(sk, s, difflib) for s in by.get(a, ()))
+            if seen[memo]:
                 return True
     return False
 
@@ -350,10 +353,20 @@ def owned_track(t, songs):
 
 # ======================================================================= Plex
 
+def pooled(session):
+    """Enough connections for every thread that shares this session (requests keeps 10 per server by default,
+    and API_WORKERS can be set higher), so none are thrown away and reopened."""
+    from . import config
+    size = max(10, 2 * int(getattr(config, "API_WORKERS", 4) or 4))
+    for scheme in ("https://", "http://"):
+        session.mount(scheme, HTTPAdapter(pool_connections=size, pool_maxsize=size))
+    return session
+
+
 class Plex:
     def __init__(self, url, token, libraries=None):
         self.url, self.libraries = url.rstrip("/"), libraries or []
-        self.s = requests.Session()
+        self.s = KeySession()   # the token isn't passed on if Plex (or something in front of it) redirects elsewhere
         self.s.headers.update({**UA, "Accept": "application/json", "X-Plex-Token": token,
                                "X-Plex-Client-Identifier": "recordhound", "X-Plex-Product": "Recordhound"})
 
@@ -564,6 +577,8 @@ class LastFM:
                 continue
             if err:
                 raise APIError(f"Last.fm: {d.get('message')}")
+            if not r.ok:   # an error page rather than Last.fm's own answer: never read it as "nothing found"
+                raise APIError(f"Last.fm answered {r.status_code}")
             return d
         raise APIError("Last.fm kept timing out")
 
@@ -623,8 +638,9 @@ def listenbrainz_top_artists(user, limit=1000, rng="all_time"):
 
 # Spotify only sends people back to https:// or 127.0.0.1 addresses, which a home server usually isn't. This public,
 # static page (source: spotify-helper/ in this repo) forwards the browser back to the Recordhound that started the
-# sign-in, so connecting is one click. It never sees anything useful: the code is worthless without the PKCE verifier,
-# which only this server holds.
+# sign-in, so connecting is one click. The code it forwards is only useful together with the PKCE verifier this
+# server holds, but a link someone else made could carry their own verifier and name their own server as the place to
+# return to, so the page asks before forwarding to an address this browser hasn't confirmed before.
 SPOTIFY_HELPER = "https://shaderf.github.io/recordhound-auth/"
 SPOTIFY_LOOPBACK = "http://127.0.0.1:8789/callback"   # the copy-and-paste way, from before the helper page
 SPOTIFY_SCOPES = "user-top-read user-library-read user-follow-read user-modify-playback-state user-read-playback-state"
@@ -633,6 +649,10 @@ PLAY_SCOPES = {"user-modify-playback-state", "user-read-playback-state"}   # Pla
 
 class SpotifyNoDevice(APIError):
     """No Spotify app is open anywhere to play on."""
+
+
+class SpotifyExpired(APIError):
+    """Spotify ended this access token before its hour was up (a reconnect elsewhere, or Spotify's side)."""
 
 
 def spotify_redirect(setting=""):
@@ -697,6 +717,8 @@ class Spotify:
             if r.status_code == 429:
                 time.sleep(min(30, int(r.headers.get("Retry-After", 2))))
                 continue
+            if r.status_code == 401:
+                raise SpotifyExpired("Spotify ended the sign-in early")
             if r.status_code == 403:
                 raise APIError("Spotify refused (403). Development-mode apps only work for the app owner and up to 5 users added in the Spotify dashboard, and the owner needs Premium.")
             r.raise_for_status()
@@ -715,9 +737,14 @@ class Spotify:
                 row["rank"] = rank
             row["saved"] = row["saved"] or saved
         for rng, w in (("long_term", 3), ("medium_term", 2), ("short_term", 1)):
+            seen = set()   # the second page starts at 49, so number 50 comes back on both: count it once
             for off in (0, 49):
                 d = self._get("/me/top/artists", time_range=rng, limit=50, offset=off)
                 for i, a in enumerate(d.get("items", [])):
+                    ident = a.get("id") or artist_key(a["name"])
+                    if ident in seen:
+                        continue
+                    seen.add(ident)
                     rank = off + i + 1
                     add(a["name"], plays=max(1, (100 - rank)) * w, rank=rank)   # Spotify gives ranks, not counts
                 if len(d.get("items", [])) < 50:
@@ -752,6 +779,8 @@ class Spotify:
             raise SpotifyNoDevice("No Spotify app is open")
         body = {"uris": [f"spotify:track:{spotify_id}"]} if kind == "track" else {"context_uri": f"spotify:album:{spotify_id}"}
         r = self.s.put("https://api.spotify.com/v1/me/player/play", params={"device_id": dev["id"]}, json=body, timeout=30)
+        if r.status_code == 401:
+            raise SpotifyExpired("Spotify ended the sign-in early")
         if r.status_code == 404:
             raise SpotifyNoDevice("That Spotify app stopped answering")
         if r.status_code == 403:
@@ -805,9 +834,9 @@ def parse_spotify_export(data):
     if not files:
         raise APIError("No streaming history in that zip. Use the file from spotify.com/account/privacy.")
     from .security import MAX_UNZIPPED, zip_read
-    budget = [MAX_UNZIPPED * 3]   # extended history is large: ~1 KB per play
+    budget = [MAX_UNZIPPED]   # extended history is about 1 KB per play: room for hundreds of thousands of plays
     for n in files:
-        for e in json.loads(zip_read(z, n, budget).decode("utf-8")):
+        for e in json.loads(zip_read(z, n, budget).decode("utf-8-sig")):   # some files start with a byte-order mark
             name = e.get("master_metadata_album_artist_name") or e.get("artistName")
             ms = e.get("ms_played") or e.get("msPlayed") or 0
             if name and ms >= 30000:
@@ -860,7 +889,7 @@ def _yt_plays_json(data):
 def _yt_plays_html(data):
     """Takeout's watch-history.html (the default format): one "outer-cell" block per play, headed by the
     product, then links to the video and to the channel."""
-    text = data.decode("utf-8", "replace")
+    text = data.decode("utf-8-sig", "replace")
     out = []
     for cell in _YT_CELL.split(text)[1:]:
         head = _YT_HEADER.search(cell)
@@ -892,7 +921,8 @@ def parse_youtube_music(data):
         files.append(data)
     names, found = [], False
     for f in files:
-        got = _yt_plays_json(f) if f.lstrip()[:1] in (b"[", b"{", b"\xef") else _yt_plays_html(f)
+        body = f[3:] if f.startswith(b"\xef\xbb\xbf") else f   # a byte-order mark says nothing about JSON or HTML
+        got = _yt_plays_json(f) if body.lstrip()[:1] in (b"[", b"{") else _yt_plays_html(f)
         if got is not None:
             found = found or bool(got)
             names += got
@@ -915,7 +945,7 @@ class Deezer:
     BASE = "https://api.deezer.com"
 
     def __init__(self):
-        self.s = requests.Session()
+        self.s = pooled(requests.Session())   # one Deezer is shared by every request and the sync's threads
         self.s.headers.update(UA)
 
     def _get(self, path, **params):
@@ -923,6 +953,9 @@ class Deezer:
         an outage for "no such artist" and remember that."""
         for attempt in range(4):
             r = self.s.get(self.BASE + path, params=params, timeout=20)
+            if r.status_code in (429, 502, 503, 504) and attempt < 3:   # busy for a moment: wait and try again
+                time.sleep(1.5 + attempt)
+                continue
             if not r.ok:
                 raise APIError(f"Deezer answered {r.status_code}")
             try:
@@ -1006,7 +1039,7 @@ class OpenArtists:
     _mb_last = [0.0]
 
     def __init__(self, deezer=None):
-        self.s = requests.Session()
+        self.s = pooled(requests.Session())
         self.s.headers.update({**UA, "Accept": "application/json"})
         self.dz = deezer or Deezer()
         self._meta = {}   # filled in batches by prefetch()
@@ -1201,7 +1234,7 @@ class Lidarr:
         if not (url and key):
             raise APIError("Lidarr isn't set up")
         self.url = url.rstrip("/")
-        self.s = requests.Session()
+        self.s = KeySession()
         self.s.headers.update({**UA, "X-Api-Key": key})
 
     def _get(self, path, **params):

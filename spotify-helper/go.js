@@ -3,11 +3,14 @@
 //
 // Step 1 (#go=...&back=...): Recordhound sends you here on the way to Spotify. Remember, in this browser only,
 //   which Recordhound to return to, keyed by the sign-in's random "state", then go on to Spotify.
+//   The first time an address is used in this browser, ask first: a link someone else made could name their own
+//   server as the place to return to, and Spotify skips its own screen for an app you've approved before.
 // Step 2 (?code=...&state=...): Spotify sends you back. Look up where to return by that state, and go there.
 // Nothing leaves your browser except to Spotify and to your own Recordhound.
 (function () {
   "use strict";
   var PREFIX = "recordhound-spotify:";
+  var KNOWN = "recordhound-known-addresses";   // Recordhounds you've confirmed in this browser
   var HOUR = 3600 * 1000;
   var msg = document.getElementById("msg");
   var say = function (text) { msg.textContent = text; };
@@ -42,9 +45,28 @@
       && (back.protocol === "http:" || back.protocol === "https:") && !back.username && !back.password;
     if (!ok) { say("This link wasn't made by Recordhound. Start again from Settings → Spotify in your Recordhound."); return; }
     var dir = back.origin + (back.pathname.slice(-1) === "/" ? back.pathname : back.pathname + "/");
-    if (ls) { try { ls.setItem(PREFIX + state, JSON.stringify({ back: dir, at: Date.now() })); } catch (e) { /* falls back to pasting */ } }
     history.replaceState(null, "", location.pathname);   // keep the link out of the history
-    location.replace(go.href);
+    var known = [];
+    if (ls) { try { known = JSON.parse(ls.getItem(KNOWN)) || []; } catch (e) { known = []; } }
+    var proceed = function () {
+      if (ls) {
+        try {
+          if (known.indexOf(dir) < 0) { known.push(dir); ls.setItem(KNOWN, JSON.stringify(known.slice(-20))); }
+          ls.setItem(PREFIX + state, JSON.stringify({ back: dir, at: Date.now() }));
+        } catch (e) { /* falls back to pasting */ }
+      }
+      location.replace(go.href);
+    };
+    // Without storage nothing is forwarded anyway: the code is shown here for you to paste.
+    if (!ls || known.indexOf(dir) >= 0) { proceed(); return; }
+    say("Connect Spotify to the Recordhound at this address?");
+    document.getElementById("where").textContent = dir;
+    document.getElementById("confirm").hidden = false;
+    document.getElementById("yes").onclick = proceed;
+    document.getElementById("no").onclick = function () {
+      document.getElementById("confirm").hidden = true;
+      say("Cancelled. Nothing was sent anywhere. You can close this page.");
+    };
     return;
   }
 

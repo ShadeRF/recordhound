@@ -13,12 +13,18 @@
 <main>
   <h1>Recordhound</h1>
   <p id="msg">Connecting to Spotify…</p>
+  <div id="confirm" hidden>
+    <p class="where" id="where"></p>
+    <p class="small">Only continue if this is your own Recordhound. Your Spotify sign-in code will be sent there.
+      You won't be asked again for this address in this browser.</p>
+    <button id="yes" type="button">Continue to Spotify</button> <button id="no" type="button" class="plain">Cancel</button>
+  </div>
   <div id="paste" hidden>
     <input id="addr" type="text" readonly aria-label="This page's address">
     <button id="copy" type="button">Copy</button>
   </div>
-  <p class="small">This page only forwards you between Spotify and your own Recordhound. It runs in your browser,
-    keeps nothing, and the one-time code it passes along is useless without a key only your Recordhound has.</p>
+  <p class="small">This page only forwards you between Spotify and your Recordhound. It runs in your browser and
+    keeps nothing beyond the Recordhound addresses you've confirmed here.</p>
 </main>
 <script src="go.js"></script>
 </body>

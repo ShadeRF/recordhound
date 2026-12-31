@@ -6,6 +6,7 @@ which sets REQUIRE_BROWSER=1 so these can never be skipped quietly there.
 import http.server
 import json
 import os
+import re
 import socket
 import sys
 import tempfile
@@ -60,6 +61,23 @@ class NoDeezer:
 
     def search_artists(self, q, limit=30):
         return []
+
+
+def wait_js(page, check, timeout=5000, arg=None):
+    """Wait until a JavaScript check is true. Like page.wait_for_function, which can't run under the app's
+    security policy (it evaluates the check with eval inside the page)."""
+    is_fn = re.match(r"\s*(async\s+)?(\([^)]*\)|\w+)\s*=>|\s*function\b", check)
+    fn = check if is_fn else f"() => ({check})"
+    end = time.time() + timeout / 1000
+    while True:
+        try:
+            if page.evaluate(fn) if arg is None else page.evaluate(fn, arg):
+                return
+        except PlaywrightError:   # the page is navigating: check again once it has loaded
+            pass
+        if time.time() > end:
+            raise AssertionError(f"timed out waiting for: {check}")
+        time.sleep(0.05)
 
 
 def _free_port():
@@ -387,7 +405,7 @@ def test_plex_card_libraries_save_each_state(page, site):
     try:
         config.save({"PLEX_LIBRARIES": ["Music", "audiobooks"], "NOSEED_LIBRARIES": ["Audiobooks"]})   # saved by an older version
         go(page, "settings")
-        page.wait_for_function("document.querySelectorAll('[data-lib]').length === 9")
+        wait_js(page, "document.querySelectorAll('[data-lib]').length === 9")
         page.locator("#svc-plex > summary").click()   # the Plex card opens like any other
         assert lib_states(page) == {"Music": "use", "Live recordings": "ignore", "Audiobooks": "own"}, "old settings carry over"
         assert "the Audiobooks library (own only)" in page.locator("#nsSum").inner_text()
@@ -490,8 +508,12 @@ def test_spotify_connects_in_one_click(page, site, monkeypatch):
         page.locator("#spPasteShow").click()
         assert page.locator("#spPasteBox").is_visible()
         page.locator("#spConnect").click()
+        # first time in this browser: the helper asks before sending a code to this Recordhound
+        page.locator("#yes").wait_for(state="visible", timeout=10000)
+        assert page.locator("#where").inner_text() == page.base
+        page.locator("#yes").click()
         # the address is #/settings before and after, so wait for the result itself, not the address
-        page.wait_for_function("() => (document.getElementById('toast') || {}).innerText?.includes('Spotify connected')", timeout=20000)
+        wait_js(page, "() => (document.getElementById('toast') || {}).innerText?.includes('Spotify connected')", timeout=20000)
         settle(page)
         assert page.url == page.base + "#/settings"
         assert seen and seen[0]["redirect_uri"] == [site["helper"]] and seen[0]["code_challenge_method"] == ["S256"]
@@ -523,7 +545,9 @@ def test_older_spotify_setup_switches_in_one_click(page, site):
         assert config.SPOTIFY_REDIRECT_URI == "" and page.locator("#spSwitch").count() == 0
         assert "Switched" in page.locator("#toast").inner_text()
         page.locator("#spReconnect").click()
-        page.wait_for_function("() => location.hostname === 'accounts.spotify.com'", timeout=15000)
+        page.locator("#yes").wait_for(state="visible", timeout=10000)   # a new browser: confirm the address once
+        page.locator("#yes").click()
+        wait_js(page, "() => location.hostname === 'accounts.spotify.com'", timeout=15000)
         assert asked == [site["helper"]], asked
     finally:
         config.save({"SPOTIFY_CLIENT_ID": "", "SPOTIFY_REDIRECT_URI": "", "SPOTIFY_REFRESH_TOKEN": "", "SPOTIFY_CONNECTED_AT": 0})
@@ -542,6 +566,33 @@ def test_spotify_helper_page_on_its_own(page, site):
     assert page.url.startswith(helper) and "wasn't made by Recordhound" in page.locator("#msg").inner_text()
     page.goto(helper)
     assert "Settings → Spotify" in page.locator("#msg").inner_text()
+
+
+def test_spotify_helper_asks_before_sending_a_code_somewhere_new(page, site):
+    """A link someone else made can carry your Spotify app's Client ID and name their own server to return to.
+    Spotify skips its own screen for an app you approved before, so the helper asks the first time it sees an address."""
+    helper, went = site["helper"], []
+    page.ctx.route("https://accounts.spotify.com/**", lambda route: (went.append(route.request.url),
+                                                                     route.fulfill(status=200, content_type="text/html", body="Spotify")))
+
+    def link(back):
+        go_url = "https://accounts.spotify.com/authorize?" + urllib.parse.urlencode(
+            {"client_id": "victims-app", "state": "s" + str(len(went)), "redirect_uri": helper, "code_challenge": "attackers"})
+        # a different address each time, so the page really loads again (only the part after # would change)
+        return helper + f"?n={time.time()}#" + urllib.parse.urlencode({"go": go_url, "back": back})
+    page.goto(link("https://evil.example/"))
+    page.locator("#confirm").wait_for(state="visible", timeout=5000)
+    assert page.locator("#where").inner_text() == "https://evil.example/" and not went
+    page.locator("#no").click()
+    assert "Nothing was sent" in page.locator("#msg").inner_text() and not went
+    assert page.evaluate("localStorage.getItem('recordhound-known-addresses')") is None
+    # your own Recordhound, confirmed once, goes straight through next time
+    page.goto(link(page.base))
+    page.locator("#yes").click()
+    wait_js(page, "() => location.hostname === 'accounts.spotify.com'", timeout=5000)
+    page.goto(link(page.base))
+    wait_js(page, "() => location.hostname === 'accounts.spotify.com'", timeout=5000)
+    assert len(went) == 2
 
 
 def test_phone_layout(browser, site):
@@ -596,10 +647,10 @@ def test_youtube_music_history_upload_and_remove(page, tmp_path):
     card = page.locator("#svc-youtube")
     assert "Not set up" in card.locator("summary").inner_text()
     page.set_input_files("#ytFile", str(f))
-    page.wait_for_function("document.querySelector('#svc-youtube summary').innerText.includes('History uploaded')")
+    wait_js(page, "document.querySelector('#svc-youtube summary').innerText.includes('History uploaded')")
     assert "1 artist imported" in card.inner_text()
     card.locator("#ytRemove").click()
-    page.wait_for_function("document.querySelector('#svc-youtube summary').innerText.includes('Not set up')")
+    wait_js(page, "document.querySelector('#svc-youtube summary').innerText.includes('Not set up')")
 
 
 def test_liked_not_owned_lists_missing_songs_and_hides_albums(page, monkeypatch):
@@ -627,7 +678,7 @@ def test_liked_not_owned_lists_missing_songs_and_hides_albums(page, monkeypatch)
         page.keyboard.press("Escape")
         assert "of the 1 you own" in page.locator("#lkPl").inner_text()
         rows.first.locator("[data-lk-hide]").click()
-        page.wait_for_function("document.querySelectorAll('.lk-row').length === 1")
+        wait_js(page, "document.querySelectorAll('.lk-row').length === 1")
         assert "1 song hidden" in view(page).inner_text() and "1 song of the 3" in view(page).inner_text()
         page.reload(); settle(page)
         assert page.locator(".lk-row").count() == 1 and "1 song hidden" in view(page).inner_text()   # remembered
@@ -703,7 +754,7 @@ def test_liked_not_owned_keeps_loading_as_you_scroll(page, monkeypatch):
         assert page.locator(".lk-row").count() == 60 and not page.locator("#lkMore").count()
         for want in (120, 130):
             page.locator("#lkEnd").scroll_into_view_if_needed()
-            page.wait_for_function(f"document.querySelectorAll('.lk-row').length === {want}")
+            wait_js(page, f"document.querySelectorAll('.lk-row').length === {want}")
     finally:
         db.set_meta("spotify_liked", None); db.set_meta("plex_songs", None)
 
@@ -749,7 +800,7 @@ def test_albums_on_an_artist_page_open_with_links_and_lidarr(page, site, monkeyp
         assert box.locator("[data-alb-spotify]").count() == 0 and box.locator("[data-alb-open-spotify]").inner_text().strip() == "Open in Spotify"
         box.locator("[data-alb-lidarr]").click()
         box.locator("[data-lk-add]").click()
-        page.wait_for_function("document.querySelector('#albBox .albl').innerText.includes('Sent to Lidarr')")
+        wait_js(page, "document.querySelector('#albBox .albl').innerText.includes('Sent to Lidarr')")
         assert sent == [(lib["name"], "Not Yet Mine", 1, 2, "/music")]
         page.click("#drawer [data-alb='1']")   # the one you own: no Lidarr button
         assert owned in box.inner_text() and "in your library" in box.inner_text() and not box.locator("[data-alb-lidarr]").count()
@@ -805,7 +856,7 @@ def test_liked_not_owned_sorts_groups_and_filters(page, monkeypatch):
         assert heads == ["Whitney Whitney", "Bellvie", "The California Honeydrops"]
         assert "2 songs · 2 releases" in page.locator(".lk-ahead").first.inner_text()
         page.fill("#lkQ", "isab")
-        page.wait_for_function("document.querySelectorAll('.lk-row').length === 1")
+        wait_js(page, "document.querySelectorAll('.lk-row').length === 1")
         assert page.locator("#lkCount").inner_text() == "1 of 4 songs"
         page.locator(".lk-ahead").first.click()   # an artist heading opens the artist
         page.wait_for_selector("#drawer h2")
@@ -851,13 +902,13 @@ def test_play_buttons_use_spotify_when_connected_and_fall_back_to_previews(page,
         page.wait_for_selector("#albTracks .atrk")
         page.evaluate("window.said = []; const t = toast; toast = (m, a) => { said.push(m); t(m, a); }")   # every message, in order
         page.locator("#albTracks .atrk").first.click()
-        page.wait_for_function("said.includes('Playing On Spotify on Desk PC')")
+        wait_js(page, "said.includes('Playing On Spotify on Desk PC')")
         page.locator("#albTracks .atrk").nth(1).click()   # not on Spotify: the preview plays instead
-        page.wait_for_function("said.some(m => String(m).startsWith('Not on Spotify'))")
+        wait_js(page, "said.some(m => String(m).startsWith('Not on Spotify'))")
         assert page.evaluate("document.getElementById('audio').src").endswith("/b.mp3")
         assert "Open in Spotify" not in page.locator("#albBox").inner_text()   # one Spotify button: the one that plays
         page.click("[data-alb-spotify]")
-        page.wait_for_function("said.some(m => String(m).startsWith('Playing Spotify Album'))")
+        wait_js(page, "said.some(m => String(m).startsWith('Playing Spotify Album'))")
         assert played == [("track", "a" * 22), ("album", "a" * 22)]
     finally:
         page.evaluate("document.getElementById('audio').pause()")
@@ -943,7 +994,7 @@ def test_settings_wording(page, site):
     try:
         go(page, "settings")
         assert page.locator('#svc-plex [data-test="plex"]').text_content() == "Test connection"
-        page.wait_for_function("document.getElementById('tres-plex').textContent.includes('Connected')")
+        wait_js(page, "document.getElementById('tres-plex').textContent.includes('Connected')")
         assert page.locator("#tres-plex").text_content() == "✓ Connected to Test Plex v1.40.0 · 3 music libraries"
         labels = page.locator("#set-taste .field > label").all_inner_texts()
         for want in ("Albums to leave out", "Genres to leave out", "Artists left out"):
@@ -972,7 +1023,7 @@ def test_you_stream_says_when_no_listening_history_is_connected(page):
     page.click("[data-open-setting]")
     settle(page)
     assert view(page).get_attribute("id") == "v-settings"
-    page.wait_for_function("Math.abs(document.getElementById('set-history').getBoundingClientRect().top - headerOffset()) < 30")
+    wait_js(page, "Math.abs(document.getElementById('set-history').getBoundingClientRect().top - headerOffset()) < 30")
 
 
 def test_albums_youre_missing_tick_boxes_sit_by_their_labels(page):
@@ -1097,7 +1148,7 @@ def test_album_rows_on_the_missing_albums_page_have_arrows(page):
         row = page.locator("#listBody .hwrap").first
         row.hover()
         row.locator(".scroll-btn.r").click()
-        page.wait_for_function("document.querySelector('#listBody .hscroll').scrollLeft > 0")
+        wait_js(page, "document.querySelector('#listBody .hscroll').scrollLeft > 0")
     finally:
         db.set_meta("gaps", keep)
 

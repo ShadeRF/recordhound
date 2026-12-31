@@ -125,8 +125,20 @@ def conn():
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA journal_mode=WAL")
         c.execute("PRAGMA synchronous=NORMAL")
+        _private()
         _local.c = c
     return c
+
+
+def _private():
+    """Only the app's own user can read the database (your listening history, Spotify sign-in state), like
+    settings.json. Windows has no such permissions, so failures there are ignored."""
+    for f in (path(), path() + "-wal", path() + "-shm"):
+        try:
+            if os.path.exists(f) and os.stat(f).st_mode & 0o077:
+                os.chmod(f, 0o600)
+        except OSError:
+            pass
 
 
 def init():
