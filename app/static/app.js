@@ -730,8 +730,14 @@ async function loadTaste() {
       <button type="button" data-taste-f="${esc(f)}" data-taste-act="${isM ? "reset" : "mute"}" title="${isM ? "Unmute" : "Mute"}">${isM ? "↺" : "×"}</button>
     </span>`;
   };
-  const body = (d.tags && d.tags.length)
-    ? `<div class="scard"><h3 style="margin:0 0 10px">Genres &amp; scenes</h3><div class="chips">${d.tags.map(chip).join("")}</div></div>`
+  const shown = new Set((d.tags || []).map(t => String(t.f || t.label || "").toLowerCase()));
+  const mutedExtra = (d.muted || []).filter(m => !shown.has(m.toLowerCase()));
+  const mutedCard = mutedExtra.length
+    ? `<div class="scard" style="margin-top:14px"><h3 style="margin:0 0 10px">Muted</h3><div class="chips">${mutedExtra.map(m =>
+        `<span class="rm" style="opacity:.65;text-decoration:line-through">${esc(m)}<button type="button" data-taste-f="${esc(m.toLowerCase())}" data-taste-act="reset" title="Unmute">↺</button></span>`
+      ).join("")}</div></div>` : "";
+  const body = ((d.tags && d.tags.length) || mutedCard)
+    ? `${d.tags && d.tags.length ? `<div class="scard"><h3 style="margin:0 0 10px">Genres &amp; scenes</h3><div class="chips">${d.tags.map(chip).join("")}</div></div>` : ""}${mutedCard}`
     : `<div class="empty">Run a sync first to build your taste profile.</div>`;
   listShell("Your Taste", "Genres and scenes shaping your picks. Use ↑ to boost or × to mute any tag.", body,
     lastStatus.spotify ? `<div class="lib-tools"><button class="btn primary" id="spMakePl">Make Spotify discovery playlist</button>

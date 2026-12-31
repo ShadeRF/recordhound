@@ -416,7 +416,7 @@ class Syncer:
                            "because": [], "matches": []})
         stream.sort(key=lambda r: -r["score"])
         db.replace_recs("stream", stream)
-        db.set_meta("taste", engine.taste_tags(pos, 16))
+        db.set_meta("taste", engine.taste_tags(pos, 36))
         db.set_meta("seeds", {k: s for k, s in sorted(seeds.items(), key=lambda kv: -kv[1]["w"])[:400]})
         self._step("Scored", f"{len(recs):,} new artists, {len(stream):,} you stream")
 
