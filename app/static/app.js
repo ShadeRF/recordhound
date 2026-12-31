@@ -1664,7 +1664,17 @@ const safeDecode = s => { try { return decodeURIComponent(s); } catch { return s
 function go(v) { if (location.hash === "#/" + v) showView(v); else location.hash = "#/" + v; }
 window.addEventListener("hashchange", route);
 document.querySelectorAll("#nav button, #gear").forEach(b => b.onclick = () => go(b.dataset.view));
-function refreshView() { if (view === "home") loadHome(); else if (view === "picks" || view === "stream") load(true); else if (view === "saved") loadSaved(); else if (view === "library") loadLibrary(); else if (view === "history") loadHistory(); }
+function refreshView() {
+  if (view === "home") loadHome();
+  else if (view === "picks" || view === "stream") load(true);
+  else if (view === "saved") loadSaved();
+  else if (view === "library") loadLibrary();
+  else if (view === "history") loadHistory();
+  else if (view === "taste") loadTaste();
+  else if (view === "gaps") loadGaps();
+  else if (view === "releases") loadReleases();
+  else if (view === "liked") loadLiked();
+}
 
 
 // setup steps that are already done (shared by the extras step and the "While you wait" tips)
@@ -1900,8 +1910,8 @@ async function poll() {
     $("sync").disabled = s.running; $("sync").classList.toggle("spin", !!s.running);
     if (s.running && !items.length && (view === "picks" || view === "stream")) $("grid").innerHTML = emptyState();
     if (wasRunning && !s.running) {
-      if (userSync || !items.length) refreshView();
-      else if (["home", "picks", "stream"].includes(view)) toast("Your picks were updated", { label: "Refresh", fn: refreshView });
+      if (userSync || !items.length || view === "taste") refreshView();
+      else if (["home", "picks", "stream", "gaps", "releases", "liked"].includes(view)) toast("Your picks were updated", { label: "Refresh", fn: refreshView });
       if (s.error) toast("Sync failed: " + s.error);
       userSync = false;
     }
