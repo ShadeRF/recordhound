@@ -31,6 +31,13 @@
     }
   }
 
+  // Inside another website's frame, a hidden Continue button could be clicked without you knowing, and would
+  // confirm their address. GitHub Pages can't send the header that forbids framing, so refuse here instead.
+  if (window.top !== window.self) {
+    say("Open this page in its own tab to continue.");
+    return;
+  }
+
   var hash = new URLSearchParams(location.hash.slice(1));
   var query = new URLSearchParams(location.search);
 

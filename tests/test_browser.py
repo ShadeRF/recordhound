@@ -595,6 +595,23 @@ def test_spotify_helper_asks_before_sending_a_code_somewhere_new(page, site):
     assert len(went) == 2
 
 
+def test_spotify_helper_refuses_to_run_inside_another_page(page, site):
+    """Another website could show the helper in a hidden frame and trick a click on Continue, which would confirm
+    its address for later. Inside a frame the page does nothing."""
+    helper = site["helper"]
+    go_url = "https://accounts.spotify.com/authorize?" + urllib.parse.urlencode({"state": "s", "redirect_uri": helper})
+    link = helper + "?framed=1#" + urllib.parse.urlencode({"go": go_url, "back": "https://evil.example/"})
+    page.set_content(f'<iframe src="{link}" width="600" height="400"></iframe>')   # another website's page
+    frame = page.frame_locator("iframe")
+    frame.locator("#msg").wait_for(timeout=5000)
+    inner = next(f for f in page.frames if f.url.startswith(helper))
+    end = time.time() + 5
+    while "its own tab" not in inner.evaluate("document.getElementById('msg').textContent") and time.time() < end:
+        time.sleep(0.05)
+    assert "its own tab" in inner.evaluate("document.getElementById('msg').textContent")
+    assert not frame.locator("#confirm").is_visible()
+
+
 def test_phone_layout(browser, site):
     ctx = browser.new_context(viewport={"width": 390, "height": 800}, is_mobile=True, has_touch=True)
     ctx.route("**/*", lambda r: r.continue_() if r.request.url.startswith(site["base"]) else r.abort())
