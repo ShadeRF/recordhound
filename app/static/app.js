@@ -373,7 +373,7 @@ function renderDrawer(r, loading) {
   const lidarrOn = lastStatus.lidarr && !r.owned;
   const b = r.because || [];
   const srcs = Object.entries(r.sources || {});
-  const plex = r.owned && r.plex_key && lastStatus.plex_machine ? `https://app.plex.tv/desktop/#!/server/${encodeURIComponent(lastStatus.plex_machine)}/details?key=${encodeURIComponent("/library/metadata/" + r.plex_key)}` : "";
+  const plex = (!lastStatus.media_server || lastStatus.media_server === "plex") && r.owned && r.plex_key && lastStatus.plex_machine ? `https://app.plex.tv/desktop/#!/server/${encodeURIComponent(lastStatus.plex_machine)}/details?key=${encodeURIComponent("/library/metadata/" + r.plex_key)}` : "";
   const pic = imgUrl(r.picture), heroPic = cssUrl(r.picture);
   const startIdx = !r.owned ? (r.albums || []).findIndex(a => albumKind(a) === "album") : -1;
   const startAlb = startIdx >= 0 ? r.albums[startIdx] : null;
@@ -789,7 +789,7 @@ async function loadLibrary(more, typing) {
   const all = d.all ?? libTotal, sizes = sizeChoices(all);
   const tools = `<div class="lib-tools"><input type="search" id="libQ" placeholder="Filter by album or artist" value="${esc(typed)}" aria-label="Filter albums">
     <label class="lk-sort">Playlist size <select id="libN" ${all ? "" : "disabled"}>${sizes.map(n => `<option value="${n}" ${n === Math.min(50, all) ? "selected" : ""}>${n === all ? `All ${n}` : n}</option>`).join("")}</select></label>
-    <button class="btn primary" id="libPl" ${all ? "" : "disabled"} title="Takes the top albums and replaces the playlist made last time">Make Plex playlist</button></div>`;
+    ${!lastStatus.media_server || lastStatus.media_server === "plex" ? `<button class="btn primary" id="libPl" ${all ? "" : "disabled"} title="Takes the top albums and replaces the playlist made last time">Make Plex playlist</button>` : ""}</div>`;
   listShell("Your Library", all ? `${all.toLocaleString()} album${all === 1 ? "" : "s"} you own but have never played, best for you first.` : "",
     (libQ && all ? `<p class="count">${libTotal.toLocaleString()} match${libTotal === 1 ? "es" : ""} these filters</p>` : "") +
     (libItems.length ? `<div class="grid" data-list>${libItems.map(a => albumCard(a, { role: a.why })).join("")}</div>
@@ -1785,7 +1785,7 @@ function renderSetup() {
   let body = "";
   if (id === "welcome") {
     body = `<h1>Welcome to ${APP_SETUP.name}</h1><p class="lead">${APP_SETUP.intro}</p>
-      <p class="muted">Setup takes a couple of minutes: ${APP_SETUP.requiredText}, then a few optional extras that make your picks better.</p>
+      <p class="muted">Setup takes a couple of minutes: ${APP_SETUP.requiredText}, then a few optional extras that make your picks better. Using Jellyfin, Emby or Navidrome? <a href="#/settings">Open Settings</a> to pick your media server.</p>
       <div class="wz-actions"><span></span><button class="btn primary" data-wz="next">Get started</button></div>
       <p class="muted wz-skip">Rather do it yourself? <a href="#/settings">Go to Settings</a></p>`;
   } else if (APP_SETUP.required.includes(id)) {

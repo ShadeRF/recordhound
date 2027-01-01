@@ -171,7 +171,7 @@ def status():
     return {
         **syncer.state, "last_sync": db.get_meta("last_sync"), "version": __version__,
         "artists": len(db.library()), "picks": len(db.recs("new")), "unplayed": len(db.get_meta("unplayed", [])), "streamed": len(db.recs("stream")),
-        "configured": config.configured(), "artist_source": _source_name(), "lidarr": _lidarr_on(), "lidarr_url": config.LIDARR_URL,
+        "configured": config.configured(), "media_server": config.MEDIA_SERVER, "artist_source": _source_name(), "lidarr": _lidarr_on(), "lidarr_url": config.LIDARR_URL,
         "plex_url": config.PLEX_URL, "plex_machine": db.get_meta("plex_machine"),
         "spotify": bool(config.SPOTIFY_REFRESH_TOKEN), "auth": auth.enabled(), "user": config.AUTH_USERNAME,
         "spotify_play": bool(config.SPOTIFY_REFRESH_TOKEN and config.SPOTIFY_PLAY and db.get_meta("spotify_can_play") is not False),

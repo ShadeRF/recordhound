@@ -7,7 +7,7 @@
   </picture>
 </p>
 
-Self-hosted music recommendations built from **your** Plex library and listening history.
+Self-hosted music recommendations built from **your** Plex, Jellyfin, Emby or Navidrome library and listening history.
 Browse new artists, see why each one was picked, preview them, and send what you want to Lidarr.
 Nothing is ever downloaded automatically.
 
@@ -79,8 +79,8 @@ Your settings and data carry over when you switch, so you can move between them 
 
 ## What you need
 
-- A Plex server with a music library, and its token (Plex Web → any track → ⋯ → Get Info → View XML; the token is the `X-Plex-Token=` value in the address)
-- Optional: ListenBrainz (free, and the way in for [other streaming services](#listening-on-other-services)), Spotify, YouTube Music, Lidarr, and a Last.fm API key (see [Last.fm](#lastfm))
+- A Plex, Jellyfin, Emby or Navidrome / OpenSubsonic server with a music library (for Plex: Plex Web → any track → ⋯ → Get Info → View XML; the token is the `X-Plex-Token=` value in the address. For Jellyfin or Emby: Dashboard → API Keys)
+- Optional: ListenBrainz (free, and the way in for [other streaming services](#listening-on-other-services)), Spotify, YouTube Music, Lidarr, Discord / ntfy / Pushover alerts, and a Last.fm API key (see [Last.fm](#lastfm))
 
 ## What's in it
 
@@ -92,9 +92,12 @@ Your settings and data carry over when you switch, so you can move between them 
   - **Albums:** albums you're missing from artists you already collect. Tick **EPs** or **Remixes, live albums, compilations and reissues** to include those too.
   - **New releases** from artists you love, including announced albums from MusicBrainz.
 - **Your Library:** albums you own but have never played, ranked by how much you like the artist and how well they fit your taste, each with a reason. One click puts the top 25, 50 or 100 in a Plex playlist for Plexamp. Soundtracks and compilations you haven't played are included, ranked by the artists on them; untick *Include soundtracks and compilations* in Settings → Plex to leave them out.
+- **Your Taste:** inspect the genres and scenes shaping your picks, boost (`↑`) or mute (`×`) any tag, or build a **Spotify discovery playlist** from your top 25 picks in one click (updated in place).
 - **Rate:** rate the artists you play, one at a time (tap the stars, or press 1–5; hold Shift for a half star). Ratings go to the artist in Plex. You can also rate picks you already know, so they stop being suggested and shape the rest, or press K if you know them but don't want to rate them. Every artist page has a **Rate** button too.
-- **Artist pages:** songs to play, why it was picked, bio, every album (in tabs for studio albums, EPs, live albums, compilations and remixes) with the ones you own marked, similar artists, *More like this*, and links to Spotify, Apple Music, Bandcamp, YouTube, MusicBrainz and Last.fm. Open artists you own straight in Plex. Click an album for its track list, with ✓ on tracks you own and ♥ on ones you've liked on Spotify; from there, open it in Plex, add just that album to Lidarr, or play it on Spotify. An album counts as owned once you have every track, even when Plex files them under another artist (a featured guest, or a compilation).
-- **Lidarr:** add artists with your quality and metadata profiles and choose what to monitor.
+- **Artist pages:** songs to play, a **Start with this album** pick for new artists, why it was picked, bio, every album (in tabs for studio albums, EPs, live albums, compilations and remixes) with the ones you own marked, similar artists, *More like this*, and links to Spotify, Apple Music, Bandcamp, YouTube, MusicBrainz and Last.fm. Open artists you own straight in Plex. Click an album for its track list, with ✓ on tracks you own and ♥ on ones you've liked on Spotify; from there, open it in Plex, add just that album to Lidarr, or play it on Spotify. An album counts as owned once you have every track, even when Plex files them under another artist (a featured guest, or a compilation).
+- **Lidarr:** add artists with your quality and metadata profiles and choose what to monitor. Monitored albums in Lidarr are synced back and badged across *Missing › Albums*, *New releases* and *Liked songs*.
+- **Plex Home users:** optionally pick a Plex Home or managed user (with PIN support) in Settings → Plex so their plays and ratings shape picks instead of the server owner's.
+- **Alerts, webhooks & backup:** get Discord, ntfy, Pushover or generic webhook alerts when artists you love announce or drop a new release; receive incoming webhooks from Plex, Tautulli or Lidarr to update between nightly syncs; and export/restore a compact backup of your settings, feedback and saved artists in Settings → Sync & data.
 - **Save for later**, **Not interested**, **Already know them** (stops suggesting them without counting as a dislike), and **Don't learn from** for kids' music, someone else's albums, soundtracks and compilations, or any genre in your library (*More genres…* lists them all). Each Plex library is *Use*, *Own only* (counts as yours, doesn't shape your picks) or *Ignore*, on the Plex card in Settings or during setup.
 - **History:** everything you've hidden or marked, with search and undo.
 - **Search** for any artist.
@@ -113,7 +116,7 @@ Score = 55% "your artists point here" + 35% taste match + 10% popularity. Every 
 
 | Service | Needed? | Used for |
 |---|---|---|
-| Plex | Yes | Your music libraries, play counts (Plexamp included) and star ratings |
+| Plex, Jellyfin, Emby or Navidrome | Yes (one) | Your music libraries, play counts and ratings |
 | MusicBrainz, ListenBrainz | Automatic, no key | Artist ids, similar artists (what ListenBrainz users play together), genre tags |
 | Deezer | Automatic, no key | Related artists, fan counts, photos, album lists, 30-second previews |
 | Wikipedia | Automatic, no key | Artist bios |
