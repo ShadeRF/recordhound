@@ -1421,3 +1421,274 @@ class Lidarr:
             body["artistId"] = a["id"]
         self._send("post", "/album", body)
         return al.get("title")
+
+
+# ======================================================================= Jellyfin / Emby & Navidrome / Subsonic
+
+def _iso_ts(s):
+    if not s:
+        return None
+    try:
+        from datetime import datetime
+        return int(datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp())
+    except Exception:
+        return None
+
+
+class Jellyfin:
+    """Jellyfin or Emby music library client with the same interface as Plex."""
+
+    def __init__(self, url, api_key, libraries=None, user=""):
+        if not url or not api_key:
+            raise APIError("Jellyfin/Emby URL and API key must be set")
+        self.url = url.rstrip("/")
+        self.libraries = libraries or []
+        self.user = (user or "").strip()
+        self._uid = None
+        self.s = KeySession()
+        self.s.headers.update({**UA, "Accept": "application/json", "X-Emby-Token": api_key})
+
+    def _get(self, path, **params):
+        r = self.s.get(self.url + path, params=params, timeout=90)
+        if r.status_code in (401, 403):
+            raise APIError("Jellyfin/Emby rejected the API key")
+        r.raise_for_status()
+        return r.json()
+
+    def users(self):
+        return [{"id": u.get("Id"), "name": u.get("Name") or "", "admin": bool((u.get("Policy") or {}).get("IsAdministrator"))}
+                for u in (self._get("/Users") or []) if u.get("Id")]
+
+    def user_id(self):
+        if self._uid:
+            return self._uid
+        us = self.users()
+        if not us:
+            raise APIError("No users found on Jellyfin/Emby server")
+        if self.user:
+            want = self.user.lower()
+            hit = next((u for u in us if u["id"].lower() == want or u["name"].lower() == want), None)
+            if not hit:
+                raise APIError(f"Couldn't find Jellyfin/Emby user '{self.user}'")
+            self._uid = hit["id"]
+        else:
+            hit = next((u for u in us if u["admin"]), us[0])
+            self._uid = hit["id"]
+        return self._uid
+
+    def all_sections(self):
+        uid = self.user_id()
+        out = []
+        for it in (self._get(f"/Users/{uid}/Views").get("Items") or []):
+            ct = (it.get("CollectionType") or "").lower()
+            out.append({"key": it["Id"], "title": it.get("Name") or "", "type": "artist" if ct == "music" else ct})
+        return out
+
+    def sections(self):
+        secs = [d for d in self.all_sections() if d.get("type") == "artist"]
+        if self.libraries:
+            wanted = {n.lower() for n in self.libraries}
+            secs = [d for d in secs if d.get("title", "").lower() in wanted]
+        return secs
+
+    def _paged(self, section, item_type):
+        uid = self.user_id()
+        start, limit = 0, 1000
+        while True:
+            d = self._get(f"/Users/{uid}/Items", ParentId=section, IncludeItemTypes=item_type,
+                          Recursive="true", Fields="ProviderIds,DateCreated,UserData", StartIndex=start, Limit=limit)
+            items = d.get("Items") or []
+            yield from items
+            start += len(items)
+            if not items or start >= (d.get("TotalRecordCount") or 0):
+                break
+
+    def artists(self, step=lambda *a: None):
+        out, self.songs, self.comp_albums, self.comp_plays = {}, {}, [], {}
+        for sec in self.sections():
+            sid = sec["key"]
+            step(f"Reading Jellyfin: {sec.get('title')}")
+            albs_by_artist = {}
+            for al in self._paged(sid, "MusicAlbum"):
+                aname = al.get("AlbumArtist") or (al.get("Artists") or [""])[0]
+                if not aname:
+                    continue
+                k = artist_key(aname)
+                if not k:
+                    continue
+                ud = al.get("UserData") or {}
+                art_id = ((al.get("AlbumArtists") or [{}])[0] or {}).get("Id") or al.get("Id")
+                row = out.setdefault(k, {"key": k, "name": aname, "mbid": None, "plex_key": art_id,
+                                         "thumb": None, "section": sid, "plays": 0, "tracks": 0,
+                                         "albums": [], "album_rows": [], "rating": None, "last_played": None,
+                                         "added_at": _iso_ts(al.get("DateCreated"))})
+                title = al.get("Name") or ""
+                if title and title not in row["albums"]:
+                    row["albums"].append(title)
+                arow = {"rk": al.get("Id"), "title": title, "year": al.get("ProductionYear"),
+                        "plays": ud.get("PlayCount") or 0, "tracks": 0, "thumb": f"/Items/{al.get('Id')}/Images/Primary",
+                        "added_at": _iso_ts(al.get("DateCreated"))}
+                row["album_rows"].append(arow)
+                albs_by_artist[al.get("Id")] = (row, arow)
+                if ud.get("IsFavorite") and not row["rating"]:
+                    row["rating"] = 9.0
+            for t in self._paged(sid, "Audio"):
+                aname = t.get("AlbumArtist") or (t.get("Artists") or [""])[0]
+                if not aname:
+                    continue
+                k = artist_key(aname)
+                if not k:
+                    continue
+                ud = t.get("UserData") or {}
+                plays = ud.get("PlayCount") or 0
+                lp = _iso_ts(ud.get("LastPlayedDate"))
+                row = out.setdefault(k, {"key": k, "name": aname, "mbid": None, "plex_key": t.get("Id"),
+                                         "thumb": None, "section": sid, "plays": 0, "tracks": 0,
+                                         "albums": [], "album_rows": [], "rating": None, "last_played": None, "added_at": None})
+                row["plays"] += plays
+                row["tracks"] += 1
+                if lp and (not row["last_played"] or lp > row["last_played"]):
+                    row["last_played"] = lp
+                if ud.get("IsFavorite") and not row["rating"]:
+                    row["rating"] = 9.0
+                al_hit = albs_by_artist.get(t.get("AlbumId"))
+                if al_hit:
+                    al_hit[1]["plays"] += plays
+                    al_hit[1]["tracks"] += 1
+                for sk in song_keys(t.get("Name")):
+                    for ak in credit_keys(aname):
+                        self.songs.setdefault(f"{ak}|{sk}", t.get("Id"))
+                    if t.get("Album"):
+                        self.songs.setdefault(f"album:{album_key(t['Album'])}|{sk}", t.get("Id"))
+        return list(out.values())
+
+    def machine_id(self):
+        return ""   # only Plex has a machine id; an empty one keeps "Open in Plex" links hidden
+
+    def thumb(self, path):
+        r = self.s.get(self.url + path, timeout=15)
+        r.raise_for_status()
+        return r.content, r.headers.get("content-type", "image/jpeg")
+
+    def rate(self, item_id, rating):
+        uid = self.user_id()
+        if rating and float(rating) >= 7:
+            self.s.post(f"{self.url}/Users/{uid}/FavoriteItems/{item_id}", timeout=30).raise_for_status()
+        else:
+            self.s.delete(f"{self.url}/Users/{uid}/FavoriteItems/{item_id}", timeout=30).raise_for_status()
+
+
+class Subsonic:
+    """Navidrome / OpenSubsonic music library client with the same interface as Plex."""
+
+    def __init__(self, url, user, password, libraries=None):
+        if not (url and user and password):
+            raise APIError("Navidrome/Subsonic URL, username and password must be set")
+        self.url = url.rstrip("/")
+        self.user, self.password = user, password
+        self.libraries = libraries or []
+        self.s = KeySession()
+        self.s.headers.update(UA)
+
+    def _params(self, **extra):
+        salt = secrets.token_hex(6)
+        tok = hashlib.md5((self.password + salt).encode("utf-8")).hexdigest()
+        return {"u": self.user, "t": tok, "s": salt, "v": "1.16.1", "c": "Recordhound", "f": "json", **extra}
+
+    def _call(self, endpoint, timeout, **params):
+        # The query string carries a reusable login token, so errors never include the address
+        try:
+            r = self.s.get(f"{self.url}/rest/{endpoint}", params=self._params(**params), timeout=timeout)
+        except requests.RequestException:
+            raise APIError("Couldn't reach the Navidrome/Subsonic server") from None
+        if r.status_code in (401, 403):
+            raise APIError("Navidrome/Subsonic rejected the username or password")
+        if not r.ok:
+            raise APIError(f"Navidrome/Subsonic answered {r.status_code}")
+        return r
+
+    def _get(self, endpoint, **params):
+        r = self._call(endpoint, 60, **params)
+        try:
+            d = r.json().get("subsonic-response") or {}
+        except ValueError:
+            raise APIError("Navidrome/Subsonic sent something that isn't JSON") from None
+        if d.get("status") != "ok":
+            err = d.get("error") or {}
+            raise APIError(err.get("message") or "Subsonic rejected the request")
+        return d
+
+    def ping(self):
+        return self._get("ping.view")
+
+    def all_sections(self):
+        folders = (self._get("getMusicFolders.view").get("musicFolders") or {}).get("musicFolder") or []
+        return [{"key": str(f["id"]), "title": f.get("name") or "Music", "type": "artist"} for f in folders]
+
+    def artists(self, step=lambda *a: None):
+        out, self.songs, self.comp_albums, self.comp_plays = {}, {}, [], {}
+        step("Reading Navidrome / Subsonic")
+        idx = (self._get("getArtists.view").get("artists") or {}).get("index") or []
+        art_list = [a for grp in idx for a in (grp.get("artist") or [])]
+        for i, a in enumerate(art_list):
+            if i % 25 == 0:
+                step("Reading Navidrome / Subsonic", f"{i}/{len(art_list)}")
+            name = a.get("name") or ""
+            k = artist_key(name)
+            if not k:
+                continue
+            rating = (float(a["userRating"]) * 2) if a.get("userRating") else (9.0 if a.get("starred") else None)
+            row = out.setdefault(k, {"key": k, "name": name, "mbid": a.get("musicBrainzId"), "plex_key": str(a.get("id")),
+                                     "thumb": a.get("coverArt"), "section": "1", "plays": 0, "tracks": 0,
+                                     "albums": [], "album_rows": [], "rating": rating, "last_played": None, "added_at": None})
+            try:
+                det = (self._get("getArtist.view", id=a["id"]).get("artist") or {})
+            except Exception:
+                continue
+            for al in det.get("album") or []:
+                title = al.get("name") or ""
+                if title and title not in row["albums"]:
+                    row["albums"].append(title)
+                plays = int(al.get("playCount") or 0)
+                arow = {"rk": str(al.get("id")), "title": title, "year": al.get("year"),
+                        "plays": plays, "tracks": int(al.get("songCount") or 0),
+                        "thumb": al.get("coverArt"), "added_at": _iso_ts(al.get("created"))}
+                row["album_rows"].append(arow)
+                row["plays"] += plays
+                row["tracks"] += arow["tracks"]
+                lp = _iso_ts(al.get("played"))
+                if lp and (not row["last_played"] or lp > row["last_played"]):
+                    row["last_played"] = lp
+                try:
+                    songs = (self._get("getAlbum.view", id=al["id"]).get("album") or {}).get("song") or []
+                except Exception:
+                    songs = []
+                for t in songs:
+                    for sk in song_keys(t.get("title")):
+                        for ak in credit_keys(name):
+                            self.songs.setdefault(f"{ak}|{sk}", str(t.get("id")))
+                        if title:
+                            self.songs.setdefault(f"album:{album_key(title)}|{sk}", str(t.get("id")))
+        return list(out.values())
+
+    def machine_id(self):
+        return ""
+
+    def thumb(self, cover_id):
+        r = self._call("getCoverArt.view", 15, id=cover_id, size=300)
+        return r.content, r.headers.get("content-type", "image/jpeg")
+
+    def rate(self, item_id, rating):
+        stars = max(0, min(5, round(float(rating) / 2))) if rating else 0
+        self._get("setRating.view", id=item_id, rating=stars)
+
+
+def media_client():
+    """Return the active media server client (Plex, Jellyfin/Emby, or Navidrome/Subsonic) from current config."""
+    from . import config
+    srv = config.MEDIA_SERVER
+    if srv in ("jellyfin", "emby"):
+        return Jellyfin(config.JELLYFIN_URL, config.JELLYFIN_API_KEY, config.PLEX_LIBRARIES, config.JELLYFIN_USER_ID)
+    if srv == "navidrome":
+        return Subsonic(config.SUBSONIC_URL, config.SUBSONIC_USER, config.SUBSONIC_PASS, config.PLEX_LIBRARIES)
+    return Plex(config.PLEX_URL, config.PLEX_TOKEN, config.PLEX_LIBRARIES, config.PLEX_USER, config.PLEX_USER_PIN)

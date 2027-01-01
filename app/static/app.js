@@ -375,6 +375,8 @@ function renderDrawer(r, loading) {
   const srcs = Object.entries(r.sources || {});
   const plex = r.owned && r.plex_key && lastStatus.plex_machine ? `https://app.plex.tv/desktop/#!/server/${encodeURIComponent(lastStatus.plex_machine)}/details?key=${encodeURIComponent("/library/metadata/" + r.plex_key)}` : "";
   const pic = imgUrl(r.picture), heroPic = cssUrl(r.picture);
+  const startIdx = !r.owned ? (r.albums || []).findIndex(a => albumKind(a) === "album") : -1;
+  const startAlb = startIdx >= 0 ? r.albums[startIdx] : null;
   $("drawer").innerHTML = `
     <div class="d-hero blur" ${heroPic ? `style="background-image:url(${esc(heroPic)})"` : ""}>
       <div class="d-top">
@@ -410,6 +412,11 @@ function renderDrawer(r, loading) {
     <div class="arr" id="lidarrBox"></div>
     ${(r.tags || []).length ? `<div class="sec"><div class="chips">${r.tags.map(t => `<a href="#/picks" data-tagdrill="${esc(t)}">${esc(t)}</a>`).join("")}</div></div>` : ""}
     ${loading ? `<div class="sec"><div class="shimmer" style="height:160px"></div></div>` : ""}
+    ${startAlb ? `<div class="sec"><h4>Start with this album</h4>
+      <button type="button" class="seed" data-start-alb="${startIdx}" style="width:100%;text-align:left;background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;cursor:pointer;color:var(--text)">
+        ${imgUrl(startAlb.cover) ? `<img src="${esc(imgUrl(startAlb.cover))}" alt="" style="width:48px;height:48px;border-radius:6px;object-fit:cover;flex:none">` : ""}
+        <div class="info"><div class="nm">${esc(startAlb.title)}</div><div class="st">${esc((startAlb.date || "").slice(0, 4))}${startAlb.date ? " · " : ""}Top studio album — click to view tracks</div></div>
+      </button></div>` : ""}
     ${(r.tracks || []).length ? `<div class="sec"><h4>Listen</h4><div class="tracks">${r.tracks.map((t, i) => `
       <div class="trk" data-i="${i}"><button class="pb" aria-label="Play">${ICON.play}</button>${t.cover ? `<img src="${esc(t.cover)}" alt="">` : ""}
         <div class="nm"><b>${esc(t.title)}</b><small>${esc(t.album || "")}</small></div><div class="tprog"><i></i></div></div>`).join("")}</div>
@@ -547,6 +554,7 @@ $("drawer").addEventListener("click", async e => {
   const t = e.target.closest(".trk"); if (t) { playTrack(+t.dataset.i); return; }
   const at = e.target.closest(".atrk"); if (at) { playAlbumTrack(+at.dataset.ai); return; }
   const ab = e.target.closest("button[data-alb]"); if (ab) { showAlbum(+ab.dataset.alb); return; }
+  const sa = e.target.closest("button[data-start-alb]"); if (sa) { showAlbum(+sa.dataset.startAlb); return; }
   if (e.target.closest("[data-alb-spotify]")) { const a = current.albums[+$("albBox").dataset.i]; viaSpotify("album", a.title, current.name); return; }
   if (e.target.closest("[data-alb-lidarr]")) {
     const box = document.querySelector("#albBox .albl");
@@ -1350,7 +1358,30 @@ function renderSettings() {
     : S.stats.history.spotify_export ? pill(true, "History uploaded") : pill(false);
   const sections = [
     ["connections", "Connections", setSection("connections", "Connections",
-      `${svcCard("plex")}${svcCard("lastfm", lfKeyDead ? `<span class="pill warn">Key not working</span>` : "")}${svcCard("lidarr")}`)],
+      `<div class="scard" style="margin-bottom:12px"><div class="field" style="margin:0"><label>Media server ${srcTag("MEDIA_SERVER")}</label>
+        <select data-k="MEDIA_SERVER">
+          <option value="plex" ${val("MEDIA_SERVER") === "plex" ? "selected" : ""}>Plex</option>
+          <option value="jellyfin" ${val("MEDIA_SERVER") === "jellyfin" ? "selected" : ""}>Jellyfin</option>
+          <option value="emby" ${val("MEDIA_SERVER") === "emby" ? "selected" : ""}>Emby</option>
+          <option value="navidrome" ${val("MEDIA_SERVER") === "navidrome" ? "selected" : ""}>Navidrome / Subsonic</option>
+        </select></div></div>
+      ${svcCard("plex")}
+      ${foldCard("jellyfin", `<img class="svc" src="${fav("jellyfin.org")}" alt=""> Jellyfin / Emby`,
+        pill(!!(val("JELLYFIN_URL") && val("JELLYFIN_API_KEY"))),
+        "Use Jellyfin or Emby instead of Plex (select it under Media server above).", `
+        <div class="field"><label>URL ${srcTag("JELLYFIN_URL")}</label>${input("JELLYFIN_URL", "text", "http://192.168.1.10:8096")}</div>
+        <div class="field"><label>API key ${srcTag("JELLYFIN_API_KEY")}</label>${input("JELLYFIN_API_KEY")}
+          <div class="help">Dashboard → API Keys → create a key for Recordhound.</div></div>
+        <div class="field"><label>User ${srcTag("JELLYFIN_USER_ID")}</label>${input("JELLYFIN_USER_ID", "text", "Leave empty for first admin user")}</div>
+        <div class="testrow"><button class="btn" data-test="jellyfin">Test connection</button><span class="tres" id="tres-jellyfin"></span></div>`)}
+      ${foldCard("navidrome", `<img class="svc" src="${fav("navidrome.org")}" alt=""> Navidrome / Subsonic`,
+        pill(!!(val("SUBSONIC_URL") && val("SUBSONIC_USER") && val("SUBSONIC_PASS"))),
+        "Use Navidrome, Gonic, or any OpenSubsonic server instead of Plex (select it above).", `
+        <div class="field"><label>URL ${srcTag("SUBSONIC_URL")}</label>${input("SUBSONIC_URL", "text", "http://192.168.1.10:4533")}</div>
+        <div class="field"><label>Username ${srcTag("SUBSONIC_USER")}</label>${input("SUBSONIC_USER", "text", "your username")}</div>
+        <div class="field"><label>Password ${srcTag("SUBSONIC_PASS")}</label>${input("SUBSONIC_PASS")}</div>
+        <div class="testrow"><button class="btn" data-test="navidrome">Test connection</button><span class="tres" id="tres-navidrome"></span></div>`)}
+      ${svcCard("lastfm", lfKeyDead ? `<span class="pill warn">Key not working</span>` : "")}${svcCard("lidarr")}`)],
     ["history", "Listening history", setSection("history", "Listening history", `
       ${svcCard("listenbrainz")}
       ${foldCard("spotify", `<img class="svc" src="${fav("spotify.com")}" alt=""> Spotify`, spStatus, "Two ways in: upload your history file, or connect your account. Use either or both.", `
@@ -1425,7 +1456,9 @@ function renderSettings() {
         <div class="stat"><b>${(st.db_bytes / 1e6).toFixed(0)} MB</b><span>database</span></div>
       </div>
       <p class="sub">Last full sync: ${when(st.last_sync)}</p>
-      <div class="danger"><button class="btn" id="setSync">Sync now</button><button class="btn warn" data-maint="clear-cache">Clear lookup cache</button>
+      <div class="danger"><button class="btn" id="setSync">Sync now</button><a class="btn" href="/api/backup" download>Export backup</a>
+        <label class="btn">Restore backup<input type="file" id="bkFile" accept=".json" hidden></label>
+        <button class="btn warn" data-maint="clear-cache">Clear lookup cache</button>
         <button class="btn warn" data-maint="clear-feedback">Reset all feedback</button><span class="muted" id="fbCount" style="align-self:center">${(st.feedback || 0).toLocaleString()} artist${st.feedback === 1 ? "" : "s"}</span></div>
     </div>`)],
     ["alerts", "Alerts &amp; webhooks", setSection("alerts", "Alerts &amp; webhooks", `
@@ -1491,6 +1524,14 @@ $("settingsBody").addEventListener("input", e => {
   if (el.id === "nsFilter") { nsFilter = el.value; renderAllGenres(); }
 });
 $("settingsBody").addEventListener("change", async e => {
+  if (e.target.id === "bkFile" && e.target.files[0]) {
+    try {
+      const r = await fetch("/api/backup/restore", { method: "POST", body: e.target.files[0], headers: { "Content-Type": "application/json", "X-Hound": "1" } });
+      const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.statusText);
+      toast(`Restored ${d.restored.feedback} feedback, ${d.restored.saved} saved, ${d.restored.settings} settings`); loadSettings();
+    } catch (err) { toast(err.message); }
+    e.target.value = ""; return;
+  }
   if (e.target.id === "spFile" && e.target.files[0]) {
     toast("Reading your Spotify history…");
     try {

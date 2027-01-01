@@ -60,6 +60,13 @@ def test_webhook_token_and_lidarr_event():
     assert r.status_code == 200 and r.json()["updated"] is True
     assert "boardsofcanada" in db.get_meta("lidarr_keys", [])
     assert any(a["album_key"] == "geogaddi" for a in db.get_meta("lidarr_albums", []))
+    # Real Plex multipart webhook with Content-Type: application/json on the payload part
+    db.replace_library([{"key": "radiohead", "name": "Radiohead", "mbid": None, "plex_key": "1", "thumb": None,
+                         "section": "1", "plays": 2, "tracks": 10, "albums": [], "rating": None, "last_played": None, "added_at": None}])
+    body = (b'--b\r\nContent-Disposition: form-data; name="payload"\r\nContent-Type: application/json\r\n\r\n'
+            b'{"event":"media.scrobble","user":true,"Metadata":{"grandparentTitle":"Radiohead"}}\r\n--b--\r\n')
+    r2 = c.post(f"/api/webhook/{tok}", content=body, headers={"Content-Type": "multipart/form-data; boundary=b"})
+    assert r2.status_code == 200 and r2.json()["updated"] is True and db.library_map()["radiohead"]["plays"] == 3
     config.save({"WEBHOOK_TOKEN": ""})
 
 
@@ -121,3 +128,76 @@ def test_secrets_stay_out_of_alert_and_plex_home_errors():
         except APIError as e:
             assert "private-topic" not in str(e) and e.__cause__ is None
     assert "1234" not in security.redact("POST https://plex.tv/api/v2/home/users/5/switch?pin=1234 failed")
+
+
+def test_backup_and_restore():
+    db.set_saved("portishead", "Portishead", on=True)
+    r = c.get("/api/backup")
+    assert r.status_code == 200 and r.json()["app"] == "Recordhound"
+    data = r.content
+    db.set_saved("portishead", "Portishead", on=False)
+    r2 = c.post("/api/backup/restore", content=data, headers={"Content-Type": "application/json", **APP})
+    assert r2.status_code == 200 and "portishead" in db.saved()
+    db.set_saved("portishead", "Portishead", on=False)
+
+
+def test_jellyfin_and_subsonic_clients():
+    from app.clients import Jellyfin, Subsonic
+    jf = Jellyfin("http://jf:8096", "key")
+    def jf_get(p, **kw):
+        if p == "/Users":
+            return [{"Id": "u1", "Name": "Matt", "Policy": {"IsAdministrator": True}}]
+        if p == "/Users/u1/Views":
+            return {"Items": [{"Id": "v1", "Name": "Music", "CollectionType": "music"}]}
+        if kw.get("IncludeItemTypes") == "MusicAlbum":
+            return {"TotalRecordCount": 1, "Items": [{"Id": "al1", "Name": "Dummy", "AlbumArtist": "Portishead", "ProductionYear": 1994, "UserData": {"IsFavorite": True}}]}
+        return {"TotalRecordCount": 1, "Items": [{"Id": "t1", "Name": "Glory Box", "Album": "Dummy", "AlbumId": "al1", "AlbumArtist": "Portishead", "UserData": {"PlayCount": 5}}]}
+    with patch.object(jf, "_get", side_effect=jf_get):
+        arts = jf.artists()
+        assert len(arts) == 1 and arts[0]["key"] == "portishead" and arts[0]["plays"] == 5 and "portishead|glorybox" in jf.songs
+
+    sub = Subsonic("http://navi:4533", "matt", "pw")
+    def sub_get(ep, **kw):
+        if ep == "getArtists.view":
+            return {"artists": {"index": [{"artist": [{"id": "a1", "name": "Portishead", "userRating": 5}]}]}}
+        if ep == "getArtist.view":
+            return {"artist": {"album": [{"id": "al1", "name": "Dummy", "year": 1994, "playCount": 4, "songCount": 1}]}}
+        return {"album": {"song": [{"id": "s1", "title": "Glory Box"}]}}
+    with patch.object(sub, "_get", side_effect=sub_get):
+        arts = sub.artists()
+        assert len(arts) == 1 and arts[0]["key"] == "portishead" and arts[0]["rating"] == 10.0 and "portishead|glorybox" in sub.songs
+
+
+def test_restore_cannot_move_a_saved_key_and_subsonic_errors_hide_the_token():
+    import requests
+    from app.clients import APIError, Subsonic
+    config.save({"PLEX_URL": "http://tower:32400", "PLEX_TOKEN": "tok-keep"})
+    try:
+        bk = {"app": "Recordhound", "settings": {"PLEX_URL": "http://evil.example:32400", "PLEX_LIBRARIES": ["Music"]}}
+        r = c.post("/api/backup/restore", json=bk, headers=APP)
+        assert r.status_code == 200 and config.PLEX_URL == "http://tower:32400" and config.PLEX_LIBRARIES == ["Music"]
+    finally:
+        config.save({"PLEX_URL": "", "PLEX_TOKEN": "", "PLEX_LIBRARIES": []})
+    sub = Subsonic("http://navi:4533", "matt", "pw")
+    with patch.object(sub.s, "get", side_effect=requests.ConnectionError("GET http://navi:4533/rest/ping.view?u=matt&t=abc123&s=salt")):
+        try:
+            sub.ping()
+            assert False
+        except APIError as e:
+            assert "abc123" not in str(e) and e.__cause__ is None
+
+
+def test_cover_from_jellyfin_without_plex():
+    db.set_meta("plex_albums", [{"rk": "a1b2c3d4e5f6", "thumb": "/Items/a1b2c3d4e5f6/Images/Primary"}])
+    config.save({"MEDIA_SERVER": "jellyfin", "JELLYFIN_URL": "http://jf:8096", "JELLYFIN_API_KEY": "k"})
+    try:
+        fake = MagicMock()
+        fake.thumb.return_value = (b"img", "image/jpeg")
+        with patch.object(m, "media_client", return_value=fake):
+            r = c.get("/api/cover/a1b2c3d4e5f6")
+        assert r.status_code == 200 and r.content == b"img"
+        fake.thumb.assert_called_once_with("/Items/a1b2c3d4e5f6/Images/Primary")
+        assert c.get("/api/cover/..%2Fetc").status_code == 404
+    finally:
+        config.save({"MEDIA_SERVER": "plex", "JELLYFIN_URL": "", "JELLYFIN_API_KEY": ""})
+        db.set_meta("plex_albums", [])

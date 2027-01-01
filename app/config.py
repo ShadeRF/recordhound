@@ -14,10 +14,17 @@ DATA_DIR = os.environ.get("DATA_DIR", "/data")
 
 # name: (type, default, secret)
 FIELDS = {
+    "MEDIA_SERVER": (str, "plex", False),    # plex | jellyfin | emby | navidrome
     "PLEX_URL": (str, "", False),
     "PLEX_TOKEN": (str, "", True),
     "PLEX_USER": (str, "", False),           # empty = server owner; or a Plex Home user's id or name
     "PLEX_USER_PIN": (str, "", True),        # optional PIN for a protected Plex Home user
+    "JELLYFIN_URL": (str, "", False),        # Jellyfin or Emby server URL
+    "JELLYFIN_API_KEY": (str, "", True),     # Jellyfin or Emby API key
+    "JELLYFIN_USER_ID": (str, "", False),    # optional user name or id (empty = first admin)
+    "SUBSONIC_URL": (str, "", False),        # Navidrome or Subsonic server URL
+    "SUBSONIC_USER": (str, "", False),
+    "SUBSONIC_PASS": (str, "", True),
     "PLEX_LIBRARIES": (list, [], False),     # empty = every music library
     "LASTFM_API_KEY": (str, "", True),       # optional; needs Last.fm Pro from Dec 1 2026. Without one, artist data comes from MusicBrainz, ListenBrainz and Deezer
     "LASTFM_USERNAME": (str, "", False),     # optional: your scrobble history (needs the key)
@@ -59,7 +66,7 @@ FIELDS = {
     "API_WORKERS": (int, 4, False),
     "CACHE_DAYS": (int, 30, False),
 }
-URL_FIELDS = {"PLEX_URL", "LIDARR_URL"}
+URL_FIELDS = {"PLEX_URL", "JELLYFIN_URL", "SUBSONIC_URL", "LIDARR_URL"}
 _lock = threading.Lock()
 _mod = sys.modules[__name__]
 
@@ -160,6 +167,11 @@ def is_masked(value):
 
 
 def configured():
+    srv = getattr(_mod, "MEDIA_SERVER", "plex")
+    if srv in ("jellyfin", "emby"):
+        return bool(getattr(_mod, "JELLYFIN_URL") and getattr(_mod, "JELLYFIN_API_KEY"))
+    if srv == "navidrome":
+        return bool(getattr(_mod, "SUBSONIC_URL") and getattr(_mod, "SUBSONIC_USER") and getattr(_mod, "SUBSONIC_PASS"))
     return bool(getattr(_mod, "PLEX_URL") and getattr(_mod, "PLEX_TOKEN"))
 
 

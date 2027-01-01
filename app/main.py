@@ -24,10 +24,20 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from . import __version__, auth, security, config, db, engine
-from .clients import (UA, APIError, Deezer, LastFM, LASTFM_PRO_NOTE, Lidarr, OpenArtists, Plex, Spotify, SpotifyNoDevice, SpotifyExpired, album_key, owned_track, special_release, guest_spot, artist_key, artist_source, credit_keys, original_date, release_kind, song_key, song_keys, tracks_owned as _tracks_owned, owns_every_track as _owns_every_track,
+from .clients import (UA, APIError, Deezer, Jellyfin, LastFM, LASTFM_PRO_NOTE, Lidarr, OpenArtists, Plex, Spotify, SpotifyNoDevice, SpotifyExpired, Subsonic, album_key, owned_track, special_release, guest_spot, artist_key, artist_source, credit_keys, media_client, original_date, release_kind, song_key, song_keys, tracks_owned as _tracks_owned, owns_every_track as _owns_every_track,
                       listenbrainz_top_artists, parse_spotify_export, parse_youtube_music, spotify_auth_url, spotify_exchange, spotify_pasted, spotify_redirect,
                       SPOTIFY_HELPER, SPOTIFY_LOOPBACK)
 from .sync import Syncer, friendly_error
+
+
+SERVER_NAMES = {"plex": "Plex", "jellyfin": "Jellyfin", "emby": "Emby", "navidrome": "Navidrome"}
+
+
+def _media():
+    """The media server picked in Settings. Plex is built here (not in clients) so tests can stand in for it."""
+    if config.MEDIA_SERVER in ("jellyfin", "emby", "navidrome"):
+        return media_client()
+    return Plex(config.PLEX_URL, config.PLEX_TOKEN, user=config.PLEX_USER, pin=config.PLEX_USER_PIN)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 security.install_log_redaction()
@@ -347,8 +357,8 @@ _album_thumbs = {"state": (None, {})}   # (the album list it was built from, rk 
 
 @app.get("/api/cover/{rk}")
 def cover(rk: str):
-    """Album art from Plex, fetched with the server's token so the browser never sees it."""
-    if not rk.isdigit():
+    """Album art from your media server, fetched with the server's token so the browser never sees it."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", rk):
         raise HTTPException(404, "no cover")
     albums = db.get_meta("plex_albums", [])
     gen, thumbs = _album_thumbs["state"]
@@ -356,10 +366,10 @@ def cover(rk: str):
         thumbs = {str(a.get("rk")): a.get("thumb") for a in albums}
         _album_thumbs["state"] = (albums, thumbs)
     path = thumbs.get(rk)
-    if not path or not config.PLEX_URL or not config.PLEX_TOKEN:
+    if not path or not config.configured():
         raise HTTPException(404, "no cover")
     try:
-        data, ctype = Plex(config.PLEX_URL, config.PLEX_TOKEN, user=config.PLEX_USER, pin=config.PLEX_USER_PIN).thumb(path)
+        data, ctype = _media().thumb(path)
     except Exception:
         raise HTTPException(404, "no cover")
     return Response(data, media_type=ctype if ctype.startswith("image/") else "image/jpeg")
@@ -1014,9 +1024,9 @@ def rate(body: RateBody):
         if body.rating is None:
             raise HTTPException(400, "Pick a rating")
         try:
-            Plex(config.PLEX_URL, config.PLEX_TOKEN, user=config.PLEX_USER, pin=config.PLEX_USER_PIN).rate(lib["plex_key"], body.rating)
+            _media().rate(lib["plex_key"], body.rating)
         except Exception as e:
-            raise HTTPException(502, f"Couldn't save the rating to Plex: {friendly_error(e)}")
+            raise HTTPException(502, f"Couldn't save the rating to {SERVER_NAMES.get(config.MEDIA_SERVER, 'your media server')}: {friendly_error(e)}")
         db.set_library_rating(body.key, body.rating)
         saved_to = "plex"
     else:
@@ -1348,7 +1358,7 @@ def spotify_finish(body: Pasted):
 
 @app.post("/api/spotify/disconnect")
 def spotify_disconnect():
-    config.save({"SPOTIFY_REFRESH_TOKEN": "", "SPOTIFY_CONNECTED_AT": 0})
+    config.save({"SPOTIFY_REFRESH_TOKEN": "", "SPOTIFY_CONNECTED_AT": 0, "SPOTIFY_PLAYLIST_ID": ""})
     db.replace_history("spotify", [])
     db.set_meta("spotify_liked", None)
     schedule_rescore(5)
@@ -1439,7 +1449,7 @@ def adopt_env():
     return get_settings()
 
 
-SECRET_PAIRS = (("PLEX_URL", "PLEX_TOKEN"), ("LIDARR_URL", "LIDARR_API_KEY"),)
+SECRET_PAIRS = (("PLEX_URL", "PLEX_TOKEN"), ("JELLYFIN_URL", "JELLYFIN_API_KEY"), ("SUBSONIC_URL", "SUBSONIC_PASS"), ("LIDARR_URL", "LIDARR_API_KEY"),)
 
 
 def _guard_secrets(values):
@@ -1480,6 +1490,22 @@ def test_service(service: str, values: dict):
             if not libs:
                 return {"ok": False, "message": f"{who} · no music libraries", "users": users}
             return {"ok": True, "message": f"{who} · {len(libs)} music librar{'y' if len(libs) == 1 else 'ies'}", "libraries": libs, "users": users}
+        if service == "jellyfin":
+            if not v["JELLYFIN_URL"] or not v["JELLYFIN_API_KEY"]:
+                raise APIError("Enter the Jellyfin/Emby URL and API key")
+            jf = Jellyfin(v["JELLYFIN_URL"], v["JELLYFIN_API_KEY"], user=v["JELLYFIN_USER_ID"])
+            info = jf._get("/System/Info")
+            libs = [{"title": d["title"], "type": d["type"]} for d in jf.all_sections() if d.get("type") == "artist"]
+            return {"ok": bool(libs), "message": f"Connected to {info.get('ServerName', 'Jellyfin')} v{info.get('Version', '?')} · {len(libs)} music librar{'y' if len(libs) == 1 else 'ies'}",
+                    "libraries": libs}
+        if service == "navidrome":
+            if not (v["SUBSONIC_URL"] and v["SUBSONIC_USER"] and v["SUBSONIC_PASS"]):
+                raise APIError("Enter the Navidrome/Subsonic URL, username and password")
+            sub = Subsonic(v["SUBSONIC_URL"], v["SUBSONIC_USER"], v["SUBSONIC_PASS"])
+            p = sub.ping()
+            libs = [{"title": d["title"], "type": "artist"} for d in sub.all_sections()]
+            return {"ok": True, "message": f"Connected to {p.get('type') or 'Subsonic'} {p.get('serverVersion') or p.get('version') or ''} · {len(libs)} folder{'s' if len(libs) != 1 else ''}",
+                    "libraries": libs}
         if service == "lastfm":
             if not v["LASTFM_API_KEY"]:
                 if v["LASTFM_USERNAME"]:
@@ -1743,7 +1769,7 @@ async def incoming_webhook(token: str, request: Request):
     raw = await security.read_upload(request, 2 * 1024 * 1024, "Webhook payload too large")
     payload = {}
     if "multipart/form-data" in ctype:
-        m = re.search(rb'name="payload"\r?\n\r?\n(.*?)\r?\n--', raw, re.S)
+        m = re.search(rb'name="payload"[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n(.*?)\r?\n--', raw, re.S)
         if m:
             try:
                 payload = json.loads(m.group(1).decode("utf-8", "replace"))
@@ -1785,3 +1811,57 @@ async def incoming_webhook(token: str, request: Request):
     if changed:
         schedule_rescore(15)
     return {"ok": True, "event": event, "updated": changed}
+
+
+@app.get("/api/backup")
+def export_backup():
+    """Export human-curated data (non-secret settings, feedback, saved artists, don't-learn) as a small JSON file."""
+    saved = config._saved()
+    safe_settings = {k: v for k, v in saved.items() if k in config.FIELDS and not config.FIELDS[k][2]}
+    payload = {
+        "app": config.APP_NAME, "version": __version__, "exported_at": int(time.time()),
+        "settings": safe_settings,
+        "feedback": list(db.feedback().values()),
+        "saved": list(db.saved().values()),
+        "noseed": list(db.noseed().values()),
+    }
+    return Response(json.dumps(payload, indent=2), media_type="application/json",
+                    headers={"Content-Disposition": 'attachment; filename="recordhound-backup.json"'})
+
+
+@app.post("/api/backup/restore")
+async def restore_backup(request: Request):
+    raw = await security.read_upload(request, 10 * 1024 * 1024, "Backup file is too large")
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except Exception:
+        raise HTTPException(400, "That doesn't look like a valid backup file")
+    if not isinstance(data, dict) or data.get("app") != config.APP_NAME:
+        raise HTTPException(400, "That backup wasn't created by Recordhound")
+    sets = {k: v for k, v in (data.get("settings") or {}).items()
+            if k in config.FIELDS and not config.FIELDS[k][2] and not k.startswith("AUTH_")}
+    # A backup can't move a saved key to another server: an address whose key isn't in the file is left as it is
+    current = {k: getattr(config, k) for k in config.FIELDS}
+    for pair in SECRET_PAIRS:
+        if pair[0] in sets and security.secret_host_guard({pair[0]: sets[pair[0]]}, current, (pair,)):
+            sets.pop(pair[0])
+    if sets:
+        try:
+            config.save(sets)
+        except ValueError as e:
+            raise HTTPException(400, f"Invalid value in the backup: {e}")
+    restored = {"settings": len(sets), "feedback": 0, "saved": 0, "noseed": 0}
+    for row in data.get("feedback") or []:
+        if isinstance(row, dict) and row.get("key") and row.get("action"):
+            db.set_feedback(str(row["key"]), str(row["action"]), row.get("name") or "", row.get("rating"))
+            restored["feedback"] += 1
+    for row in data.get("saved") or []:
+        if isinstance(row, dict) and row.get("key"):
+            db.set_saved(str(row["key"]), row.get("name") or "", on=True)
+            restored["saved"] += 1
+    for row in data.get("noseed") or []:
+        if isinstance(row, dict) and row.get("key"):
+            db.set_noseed(str(row["key"]), row.get("name") or "", on=True)
+            restored["noseed"] += 1
+    schedule_rescore(2)
+    return {"ok": True, "restored": restored}

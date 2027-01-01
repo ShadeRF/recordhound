@@ -62,8 +62,8 @@ def _same_album(ak, when, seen):
 
 class Syncer:
     def __init__(self, plex_factory=None, lastfm_factory=None, deezer_factory=None, sources=None, artist_factory=None):
-        self.plex_factory = plex_factory or (lambda: Plex(config.PLEX_URL, config.PLEX_TOKEN, config.PLEX_LIBRARIES,
-                                                          config.PLEX_USER, config.PLEX_USER_PIN))
+        from .clients import media_client
+        self.plex_factory = plex_factory or media_client
         self.lastfm_factory = lastfm_factory or (lambda: LastFM(config.LASTFM_API_KEY))   # scrobble history
         self.deezer_factory = deezer_factory or Deezer
         # artist data: () -> (client, cache prefix, warning). Last.fm with a working key, free sources otherwise.
