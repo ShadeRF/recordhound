@@ -46,6 +46,8 @@ So I built Recordhound to bring both together. It starts from your Plex library 
 
 **Unraid:** search for **Recordhound** in Community Apps. Setup is covered in [the Unraid guide](https://github.com/ShadeRF/unraid-templates/blob/main/docs/recordhound.md).
 
+**Synology, QNAP, TrueNAS, Portainer or a Raspberry Pi:** step-by-step instructions are in [the guide for other systems](https://github.com/ShadeRF/unraid-templates/blob/main/docs/other-systems.md).
+
 **Docker anywhere else:**
 
 ```yaml
@@ -64,6 +66,7 @@ services:
 
 Open `http://YOUR-SERVER:8789`. A short setup walkthrough opens on first start: connect Plex and the first sync begins. No API keys are required. A Getting started checklist on the home page then points to the optional extras.
 The first sync looks up every artist and can take a while (MusicBrainz allows one lookup a second, so artists without a known MusicBrainz id are slow); lookups are then cached for a month and later syncs are quick.
+The same image is on Docker Hub as `shaderf/recordhound`, if your system only searches there.
 The container runs as `99:100` by default (`PUID`, `PGID`, `UMASK` change that).
 
 **Versions:** the end of the image name picks which builds you get.
@@ -72,7 +75,7 @@ The container runs as `99:100` by default (`PUID`, `PGID`, `UMASK` change that).
 |---|---|
 | `:latest` | Stable releases. Recommended. |
 | `:nightly` | Built each night from the newest code, when there's anything new. New features first, and occasionally a bug. |
-| `:0.14.1` or `:0.14` | One exact release (or the newest fix in that line). Use it to stay put or to roll back if a release causes trouble. |
+| `:0.16.0` or `:0.16` | One exact release (or the newest fix in that line). Use it to stay put or to roll back if a release causes trouble. |
 | `:edge` | Test builds, published whenever a change is being tried out, sometimes several times a day. Expect rough edges; only use it if you're helping test. |
 
 Your settings and data carry over when you switch, so you can move between them any time.
