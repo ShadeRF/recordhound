@@ -1566,6 +1566,9 @@ class Jellyfin:
         return ""   # only Plex has a machine id; an empty one keeps "Open in Plex" links hidden
 
     def thumb(self, path):
+        # only the cover path the sync stores, so nothing stored can change which server gets the key
+        if not re.fullmatch(r"/Items/[A-Za-z0-9-]{1,64}/Images/Primary", str(path or "")):
+            raise APIError("Not a Jellyfin cover")
         r = self.s.get(self.url + path, timeout=15)
         r.raise_for_status()
         return r.content, r.headers.get("content-type", "image/jpeg")

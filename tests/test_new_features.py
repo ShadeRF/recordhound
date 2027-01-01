@@ -201,3 +201,22 @@ def test_cover_from_jellyfin_without_plex():
     finally:
         config.save({"MEDIA_SERVER": "plex", "JELLYFIN_URL": "", "JELLYFIN_API_KEY": ""})
         db.set_meta("plex_albums", [])
+
+
+def test_restore_skips_access_settings_and_jellyfin_covers_stay_on_the_server():
+    from app.clients import APIError, Jellyfin
+    before = (config.ALLOWED_HOSTS, config.SPOTIFY_REDIRECT_URI)
+    bk = {"app": "Recordhound", "settings": {"ALLOWED_HOSTS": "evil.example", "SPOTIFY_REDIRECT_URI": "https://evil.example/cb", "MIN_PLAYS": 4}}
+    old_min = config.MIN_PLAYS
+    try:
+        assert c.post("/api/backup/restore", json=bk, headers=APP).status_code == 200
+        assert (config.ALLOWED_HOSTS, config.SPOTIFY_REDIRECT_URI) == before and config.MIN_PLAYS == 4
+    finally:
+        config.save({"MIN_PLAYS": old_min})
+    jf = Jellyfin("http://jf:8096", "key")
+    for bad in ("@evil.example/x", "/Items/x/../../System/Info", "/library/metadata/1/thumb"):
+        try:
+            jf.thumb(bad)
+            assert False, bad
+        except APIError:
+            pass

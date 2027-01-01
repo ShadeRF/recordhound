@@ -1829,6 +1829,9 @@ def export_backup():
                     headers={"Content-Disposition": 'attachment; filename="recordhound-backup.json"'})
 
 
+NOT_RESTORED = ("AUTH_", "ALLOWED_HOSTS", "SPOTIFY_", "TRAKT_", "WEBHOOK_")
+
+
 @app.post("/api/backup/restore")
 async def restore_backup(request: Request):
     raw = await security.read_upload(request, 10 * 1024 * 1024, "Backup file is too large")
@@ -1838,8 +1841,9 @@ async def restore_backup(request: Request):
         raise HTTPException(400, "That doesn't look like a valid backup file")
     if not isinstance(data, dict) or data.get("app") != config.APP_NAME:
         raise HTTPException(400, "That backup wasn't created by Recordhound")
+    # Sign-in, the addresses the app answers on, and account connections are never taken from a file
     sets = {k: v for k, v in (data.get("settings") or {}).items()
-            if k in config.FIELDS and not config.FIELDS[k][2] and not k.startswith("AUTH_")}
+            if k in config.FIELDS and not config.FIELDS[k][2] and not k.startswith(NOT_RESTORED)}
     # A backup can't move a saved key to another server: an address whose key isn't in the file is left as it is
     current = {k: getattr(config, k) for k in config.FIELDS}
     for pair in SECRET_PAIRS:
